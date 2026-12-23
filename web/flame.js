@@ -154,6 +154,61 @@ export class HandSwitch {
   }
 }
 
+const WRIST = 0;
+const THUMB_TIP = 4;
+const MIDDLE_KNUCKLE = 9;
+const MIDDLE_TIP = 12;
+
+// Distances are in palm lengths, to work at any distance from the camera
+export const SNAP = {
+  touch: 0.3,
+  apart: 0.5,
+  curl: 0.2, // Drop of the middle fingertip towards the wrist
+  holdMs: 80,
+  windowMs: 200,
+  cooldownMs: 500,
+};
+
+// The release is faster than a camera frame, so compare the hand before and after it
+export class SnapDetector {
+  constructor() {
+    this.touchSince = null;
+    this.lastTouch = null;
+    this.touchReach = 0;
+    this.lastSnap = -Infinity;
+  }
+
+  // now is in milliseconds
+  update(landmarks, now) {
+    if (this.lastTouch !== null && now - this.lastTouch > SNAP.windowMs) this.touchSince = this.lastTouch = null;
+    // Motion blur can hide the hand mid-snap, so a gap does not cancel it
+    if (!landmarks) return false;
+    const dist = (a, b) =>
+      Math.hypot((landmarks[a].x - landmarks[b].x) * WIDTH, (landmarks[a].y - landmarks[b].y) * HEIGHT);
+    const palm = dist(WRIST, MIDDLE_KNUCKLE) || 1;
+    const gap = dist(THUMB_TIP, MIDDLE_TIP) / palm;
+    const reach = dist(WRIST, MIDDLE_TIP) / palm;
+    if (gap < SNAP.touch) {
+      this.touchSince ??= now;
+      this.lastTouch = now;
+      this.touchReach = reach;
+      return false;
+    }
+    // Unlike opening a pinch, a snap drives the middle finger into the palm
+    const snapped =
+      this.touchSince !== null &&
+      this.lastTouch - this.touchSince >= SNAP.holdMs &&
+      now - this.lastSnap >= SNAP.cooldownMs &&
+      gap > SNAP.apart &&
+      this.touchReach - reach >= SNAP.curl;
+    if (snapped) {
+      this.lastSnap = now;
+      this.touchSince = this.lastTouch = null;
+    }
+    return snapped;
+  }
+}
+
 // Particles move per step, so a fixed rate keeps flame speed independent of FPS
 export class FixedStep {
   constructor(hz = 60, maxSteps = 5) {
