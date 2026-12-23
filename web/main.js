@@ -76,6 +76,15 @@ const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
 
 const holisticInput = document.getElementById('holistic');
+const syncInput = document.getElementById('sync');
+const makeCanvas = () => Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT });
+// held is the frame being detected, shown is the last one whose landmarks have all arrived
+const held = makeCanvas();
+const shown = makeCanvas();
+const staged = { face: null, leftHand: null, rightHand: null };
+let hasShown = false;
+
+const syncing = () => syncInput.checked && channels.every((c) => c.ready);
 
 function makeChannels(holistic) {
   const specs = holistic
@@ -330,13 +339,13 @@ function drawOverlay(face, fps) {
   for (const f of handFlames) drawFlame(f);
 }
 
-function sendFrame(channel, now) {
+function sendFrame(channel, now, source) {
   channel.inFlight = true;
   const target = channel.worker;
   const timestamp = Math.max(Math.floor(now), lastTimestamp + 1); // MediaPipe requires increasing timestamps
   lastTimestamp = timestamp;
   const frameGeneration = generation;
-  createImageBitmap(video).then(
+  createImageBitmap(source).then(
     (bitmap) => target.postMessage({ type: 'frame', bitmap, timestamp, generation: frameGeneration }, [bitmap]),
     (e) => {
       channel.inFlight = false;
@@ -354,8 +363,14 @@ function frame(now) {
   const dt = lastFrameNow ? (now - lastFrameNow) / 1000 : 0;
   lastFrameNow = now;
 
-  for (const channel of channels) {
-    if (channel.ready && !channel.inFlight) sendFrame(channel, now);
+  const sync = syncing();
+  if (!sync) {
+    for (const channel of channels) {
+      if (channel.ready && !channel.inFlight) sendFrame(channel, now, video);
+    }
+  } else if (channels.every((c) => !c.inFlight)) {
+    held.getContext('2d').drawImage(video, 0, 0, WIDTH, HEIGHT);
+    for (const channel of channels) sendFrame(channel, now, held);
   }
 
   placeHand(handFlames, handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand);
@@ -368,7 +383,7 @@ function frame(now) {
   });
   drawOverlay(landmarks.face, dt > 0 ? 1 / dt : 0);
 
-  renderer.render(video, overlay);
+  renderer.render(sync && hasShown ? shown : video, overlay);
 }
 
 function reportStatus() {
@@ -422,8 +437,15 @@ function onWorkerMessage(channel, msg) {
   channel.inFlight = false;
   // The frame came from a previous source
   if (msg.generation !== generation) return;
-  const found = channel.kind === 'hand' ? assignSides(msg, landmarks.face) : msg;
-  for (const part of channel.parts) landmarks[part] = found[part];
+  const sync = syncing();
+  const target = sync ? staged : landmarks;
+  const found = channel.kind === 'hand' ? assignSides(msg, target.face) : msg;
+  for (const part of channel.parts) target[part] = found[part];
+  if (sync && channels.every((c) => !c.inFlight)) {
+    Object.assign(landmarks, staged);
+    shown.getContext('2d').drawImage(held, 0, 0);
+    hasShown = true;
+  }
   const now = performance.now();
   channel.fps = channel.lastNow ? 1000 / (now - channel.lastNow) : 0;
   channel.lastNow = now;
@@ -449,13 +471,22 @@ holisticInput.addEventListener('change', () => {
   resetWorkers();
   channels = makeChannels(holisticInput.checked);
   generation++;
+  hasShown = false;
+  Object.assign(staged, { face: null, leftHand: null, rightHand: null });
   landmarks = { face: null, leftHand: null, rightHand: null };
   if (!running) return;
   ensureWorkers();
   reportStatus();
 });
 
+syncInput.addEventListener('change', () => {
+  Object.assign(staged, landmarks);
+  hasShown = false;
+});
+
 function detachVideo() {
+  hasShown = false;
+  Object.assign(staged, { face: null, leftHand: null, rightHand: null });
   generation++;
   landmarks = { face: null, leftHand: null, rightHand: null };
   for (const channel of channels) {

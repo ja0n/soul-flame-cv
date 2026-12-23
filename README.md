@@ -33,4 +33,7 @@ http://localhost:8000, then click "Start webcam", "Load sample video" or pick a 
 Face and hand detection each run in a Web Worker. "Holistic model" swaps them for the slower single
 Holistic model.
 
+"Sync picture to tracking" draws each frame with its own landmarks. Untick it for smoother video with
+effects that trail behind.
+
 Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`
