@@ -18,7 +18,7 @@ import {
   placeIris,
   placeMouth,
 } from './flame.js';
-import { mergeParams } from './params.js';
+import { createPanel, loadParams } from './panel.js';
 
 const KSIZE = 21;
 const SIGMA = 3.5; // What cv2.GaussianBlur derives for ksize 21 with sigma 0
@@ -41,7 +41,7 @@ function setStatus(text, isError = false) {
   statusEl.setAttribute('role', isError ? 'alert' : 'status');
 }
 
-const params = mergeParams(null);
+const params = loadParams();
 const sprites = new Map();
 
 // The bright core replaces the halo instead of blending, as pygame.draw.circle does
@@ -81,10 +81,6 @@ const allFlames = [...handFlames, ...leftIrisFlames, ...rightIrisFlames, ...mout
 const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
 
-const holisticInput = document.getElementById('holistic');
-const snapSwitchInput = document.getElementById('snap-switch');
-const mirrorInput = document.getElementById('mirror');
-const syncInput = document.getElementById('sync');
 const makeCanvas = () => Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT });
 // held is the frame being detected, shown is the last one whose landmarks have all arrived
 const held = makeCanvas();
@@ -92,7 +88,7 @@ const shown = makeCanvas();
 const staged = { face: null, leftHand: null, rightHand: null };
 let hasShown = false;
 
-const syncing = () => syncInput.checked && channels.every((c) => c.ready);
+const syncing = () => params.view.sync && channels.every((c) => c.ready);
 
 function makeChannels(holistic) {
   const specs = holistic
@@ -101,8 +97,7 @@ function makeChannels(holistic) {
   return specs.map(([kind, parts]) => ({ kind, parts, worker: null, ready: false, inFlight: false, delegate: null, fps: 0, lastNow: 0 }));
 }
 
-// Browsers restore form state on reload, so the checkbox is read rather than assumed off
-let channels = makeChannels(holisticInput.checked);
+let channels = makeChannels(params.view.holistic);
 
 let renderer = null;
 let contours = null;
@@ -345,7 +340,7 @@ function drawOverlay(face, fps) {
   const rates = channels.map((c) => ` / ${c.kind} ${Math.trunc(c.fps)}`).join('');
   ctx.save();
   // CSS mirrors the whole canvas, so pre-flip the text
-  if (mirrorInput.checked) ctx.setTransform(-1, 0, 0, 1, WIDTH, 0);
+  if (params.view.mirror) ctx.setTransform(-1, 0, 0, 1, WIDTH, 0);
   ctx.fillText(`${Math.trunc(fps)} FPS${rates}`, 10, 70);
   ctx.restore();
   for (const f of leftIrisFlames) drawFlame(f);
@@ -449,7 +444,7 @@ function moveFlame(change) {
 }
 
 function onSnap(side) {
-  const next = flameAfterSnap({ hand: handSwitch.activeHand, lit }, side, snapSwitchInput.checked);
+  const next = flameAfterSnap({ hand: handSwitch.activeHand, lit }, side, params.handSwitch.snapSwitches);
   handSwitch.activeHand = next.hand;
   lit = next.lit;
 }
@@ -506,9 +501,9 @@ function ensureWorkers() {
   }
 }
 
-holisticInput.addEventListener('change', () => {
+function switchModel() {
   resetWorkers();
-  channels = makeChannels(holisticInput.checked);
+  channels = makeChannels(params.view.holistic);
   generation++;
   hasShown = false;
   Object.assign(staged, { face: null, leftHand: null, rightHand: null });
@@ -516,12 +511,16 @@ holisticInput.addEventListener('change', () => {
   if (!running) return;
   ensureWorkers();
   reportStatus();
-});
+}
 
-syncInput.addEventListener('change', () => {
-  Object.assign(staged, landmarks);
-  hasShown = false;
-});
+const applyView = {
+  mirror: () => glCanvas.classList.toggle('mirrored', params.view.mirror),
+  sync: () => {
+    Object.assign(staged, landmarks);
+    hasShown = false;
+  },
+  holistic: switchModel,
+};
 
 function detachVideo() {
   glide = null;
@@ -610,3 +609,8 @@ if (!gl) {
     sampleBtn.disabled = true;
   }
 }
+
+applyView.mirror();
+createPanel(params, { onChange: () => sprites.clear(), onView: (key) => applyView[key]() }).catch((e) => {
+  setStatus(`Settings panel unavailable: ${e.message}`, true);
+});
