@@ -76,6 +76,7 @@ const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
 
 const holisticInput = document.getElementById('holistic');
+const mirrorInput = document.getElementById('mirror');
 const syncInput = document.getElementById('sync');
 const makeCanvas = () => Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT });
 // held is the frame being detected, shown is the last one whose landmarks have all arrived
@@ -332,7 +333,11 @@ function drawOverlay(face, fps) {
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = 'rgb(0,255,0)';
   const rates = channels.map((c) => ` / ${c.kind} ${Math.trunc(c.fps)}`).join('');
+  ctx.save();
+  // CSS mirrors the whole canvas, so pre-flip the text
+  if (mirrorInput.checked) ctx.setTransform(-1, 0, 0, 1, WIDTH, 0);
   ctx.fillText(`${Math.trunc(fps)} FPS${rates}`, 10, 70);
+  ctx.restore();
   for (const f of leftIrisFlames) drawFlame(f);
   for (const f of rightIrisFlames) drawFlame(f);
   for (const f of mouthFlames) drawFlame(f);
@@ -518,7 +523,7 @@ startBtn.addEventListener('click', async () => {
     video.srcObject = stream;
     await video.play();
     ensureWorkers();
-    startLoop('webcam, not mirrored');
+    startLoop('webcam');
   } catch (e) {
     setStatus(`Webcam error: ${e.message}`, true);
   }
