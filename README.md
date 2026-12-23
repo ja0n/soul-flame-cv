@@ -21,3 +21,13 @@ Run from command line passing a file path or leave empty for fetching frames fro
 ```
 python soul_flame.py <video_file_path>
 ```
+
+## Web version
+
+A browser port lives in `web/` (plain ES modules, no framework and no build step; the
+MediaPipe model and wasm are loaded from the CDN at runtime). Serve the folder, open
+http://localhost:8000, then click "Start webcam" or pick a local video (it loops):
+
+    python3 -m http.server -d web 8000
+
+Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`
