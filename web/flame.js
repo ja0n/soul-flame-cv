@@ -1,0 +1,247 @@
+// No DOM access at import time, so node --test can load this file
+
+export const WIDTH = 800;
+export const HEIGHT = 600;
+
+// Centre of particles.py's 750x650 default surface, not of the 800x600 canvas
+export const FLAME_START = { x: 375, y: 325 };
+// FlameParticle.max_radius only governs the first spawn; respawns use the Flame's maxRadius
+export const INITIAL_MAX_RADIUS = 4;
+export const PARK = { x: -500, y: -500 };
+
+export const LEFT_IRIS_LANDMARKS = [474, 475, 476, 477];
+export const RIGHT_IRIS_LANDMARKS = [469, 470, 471, 472];
+// Iris points only exist with refined landmarks (468 face points + 10)
+export const IRIS_LANDMARK_COUNT = 478;
+// Ascending, the order find_mesh_in_face collects them in
+export const MOUTH_LANDMARKS = [
+  0, 17, 37, 39, 40, 61, 84, 91, 146, 181, 185, 267, 269, 270, 306, 314, 321, 375, 405, 409,
+];
+export const MOUTH_OPEN_PX = 36;
+const JITTER = 15;
+const SPAWN_X_JITTER = 5;
+
+export function randInt(rng, lo, hi) {
+  return lo + Math.floor(rng() * (hi - lo + 1));
+}
+
+// On-screen values: particles.py swaps red and blue after picking a colour
+export function particleColor(r) {
+  if (r === 4 || r === 3) return [65, 100, 232];
+  if (r === 2) return [109, 197, 232];
+  return [50, 50, 92];
+}
+
+export function median(values) {
+  if (values.length === 0) return NaN;
+  const s = Array.from(values).sort((a, b) => a - b);
+  const n = s.length;
+  return n % 2 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
+
+// np.median over the list of (x, y) tuples flattens all 42 values of a hand
+export function landmarkMedian(landmarks) {
+  const v = [];
+  for (const lm of landmarks) v.push(lm.x, lm.y);
+  return median(v);
+}
+
+export class FlameParticle {
+  constructor(x, y, r, rng = Math.random) {
+    this.x = x;
+    this.y = y;
+    this.r = r;
+    this.originalR = r;
+    this.burnRate = 0.1 * randInt(rng, 1, 4);
+    this.rng = rng;
+  }
+
+  update() {
+    this.y -= 7 - this.r;
+    this.x += randInt(this.rng, -this.r, this.r);
+    this.originalR -= this.burnRate;
+    this.r = Math.trunc(this.originalR);
+    if (this.r <= 0) this.r = 1;
+  }
+}
+
+export class Flame {
+  constructor(
+    x = FLAME_START.x,
+    y = FLAME_START.y,
+    flameIntensity = 3,
+    intensityRatio = 25,
+    maxRadius = INITIAL_MAX_RADIUS,
+    rng = Math.random,
+  ) {
+    this.x = x;
+    this.y = y;
+    this.flameIntensity = flameIntensity;
+    this.intensityRatio = intensityRatio;
+    this.maxRadius = maxRadius;
+    this.rng = rng;
+    this.flameParticles = [];
+    for (let i = 0; i < flameIntensity * intensityRatio; i++) {
+      this.flameParticles.push(
+        new FlameParticle(
+          x + randInt(rng, -SPAWN_X_JITTER, SPAWN_X_JITTER),
+          y,
+          randInt(rng, 1, INITIAL_MAX_RADIUS),
+          rng,
+        ),
+      );
+    }
+  }
+
+  step() {
+    const alive = [];
+    for (const p of this.flameParticles) {
+      if (p.originalR <= 0) {
+        // a reborn particle is not updated on the frame it spawns, as in particles.py
+        alive.push(
+          new FlameParticle(
+            this.x + randInt(this.rng, -SPAWN_X_JITTER, SPAWN_X_JITTER),
+            this.y,
+            randInt(this.rng, 1, this.maxRadius),
+            this.rng,
+          ),
+        );
+        continue;
+      }
+      p.update();
+      alive.push(p);
+    }
+    this.flameParticles = alive;
+  }
+}
+
+export function makeFlames(count, intensity, ratio, maxRadius) {
+  return Array.from({ length: count }, () => new Flame(FLAME_START.x, FLAME_START.y, intensity, ratio, maxRadius));
+}
+
+export class HandSwitch {
+  constructor() {
+    this.activeHand = 'left';
+    this.lastSwitch = null;
+    this.lockSwitch = false;
+    this.leftMedian = 0;
+    this.rightMedian = 0;
+  }
+
+  // now is in seconds
+  update(leftLandmarks, rightLandmarks, now) {
+    if (leftLandmarks && leftLandmarks.length) this.leftMedian = landmarkMedian(leftLandmarks);
+    if (rightLandmarks && rightLandmarks.length) this.rightMedian = landmarkMedian(rightLandmarks);
+
+    if (Math.abs(this.leftMedian - this.rightMedian) <= 0.1) {
+      if (this.lastSwitch === null) this.lastSwitch = now;
+      if (now - this.lastSwitch > 0.12 && !this.lockSwitch) {
+        this.activeHand = this.activeHand === 'right' ? 'left' : 'right';
+        this.lastSwitch = null;
+        this.lockSwitch = true;
+      }
+    } else {
+      // lastSwitch stays stale as in soul_flame.py, so the next proximity toggles at once
+      this.lockSwitch = false;
+    }
+    return this.activeHand;
+  }
+}
+
+// Particles move per step, so a fixed rate keeps flame speed independent of FPS
+export class FixedStep {
+  constructor(hz = 60, maxSteps = 5) {
+    this.step = 1 / hz;
+    this.maxSteps = maxSteps;
+    this.acc = 0;
+  }
+
+  advance(dt, tick) {
+    this.acc = Math.min(this.acc + dt, this.step * this.maxSteps);
+    let n = 0;
+    while (this.acc >= this.step && n < this.maxSteps) {
+      tick();
+      this.acc -= this.step;
+      n++;
+    }
+    return n;
+  }
+}
+
+export function park(flames) {
+  for (const f of flames) {
+    f.x = PARK.x;
+    f.y = PARK.y;
+  }
+}
+
+export function placeHand(flames, landmarks) {
+  park(flames);
+  if (!landmarks) return;
+  const n = Math.min(flames.length, landmarks.length);
+  for (let i = 0; i < n; i++) {
+    flames[i].x = landmarks[i].x * WIDTH;
+    flames[i].y = landmarks[i].y * HEIGHT;
+  }
+}
+
+const px = (v, size) => Math.trunc(v * size);
+
+export function irisAnchor(landmarks, indices) {
+  if (!landmarks || landmarks.length < IRIS_LANDMARK_COUNT) return null;
+  let best = null;
+  for (const i of indices) {
+    if (landmarks[i] && (best === null || i > best.index)) best = { index: i, lm: landmarks[i] };
+  }
+  return best;
+}
+
+// find_mesh_in_face appends in landmark order, so the last iris point is the highest index
+export function placeIris(flames, landmarks, indices, rng = Math.random) {
+  park(flames);
+  const anchor = irisAnchor(landmarks, indices);
+  if (!anchor) return;
+  const x = px(anchor.lm.x, WIDTH);
+  const y = px(anchor.lm.y, HEIGHT);
+  for (const f of flames) {
+    f.x = x + randInt(rng, -JITTER, JITTER);
+    f.y = y + randInt(rng, -JITTER, JITTER);
+  }
+}
+
+export function mouthGapPx(landmarks) {
+  if (!landmarks) return null;
+  let maxY = -Infinity;
+  let minY = Infinity;
+  for (const i of MOUTH_LANDMARKS) {
+    const lm = landmarks[i];
+    if (!lm) return null;
+    const y = px(lm.y, HEIGHT);
+    if (y > maxY) maxY = y;
+    if (y < minY) minY = y;
+  }
+  return maxY - minY;
+}
+
+export function placeMouth(flames, landmarks, rng = Math.random) {
+  park(flames);
+  const gap = mouthGapPx(landmarks);
+  if (gap === null || gap <= MOUTH_OPEN_PX) return;
+  for (let i = 0; i < flames.length && i < MOUTH_LANDMARKS.length; i++) {
+    const lm = landmarks[MOUTH_LANDMARKS[i]];
+    flames[i].x = px(lm.x, WIDTH) + randInt(rng, -JITTER, JITTER);
+    flames[i].y = px(lm.y, HEIGHT) + randInt(rng, -JITTER, JITTER);
+  }
+}
+
+export function gaussianKernel(ksize, sigma) {
+  const k = new Float32Array(ksize);
+  const c = (ksize - 1) / 2;
+  let sum = 0;
+  for (let i = 0; i < ksize; i++) {
+    k[i] = Math.exp(-((i - c) ** 2) / (2 * sigma * sigma));
+    sum += k[i];
+  }
+  for (let i = 0; i < ksize; i++) k[i] /= sum;
+  return k;
+}

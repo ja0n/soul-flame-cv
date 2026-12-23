@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  FLAME_START,
+  LEFT_IRIS_LANDMARKS,
+  MOUTH_LANDMARKS,
+  RIGHT_IRIS_LANDMARKS,
+  Flame,
+  FlameParticle,
+  FixedStep,
+  HandSwitch,
+  gaussianKernel,
+  landmarkMedian,
+  makeFlames,
+  median,
+  mouthGapPx,
+  particleColor,
+  placeHand,
+  placeIris,
+  placeMouth,
+} from './flame.js';
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const lms = (pts) => pts.map(([x, y]) => ({ x, y }));
+const face = (n = 478) =>
+  Array.from({ length: n }, (_, i) => ({ x: (i % 50) / 100, y: Math.floor(i / 50) / 100 }));
+const isParked = (f) => f.x === -500 && f.y === -500;
+
+test('particle: initial state, motion and burn-down', () => {
+  const rng = mulberry32(7);
+  const p = new FlameParticle(100, 200, 3, rng);
+  assert.equal(p.r, 3);
+  assert.equal(p.originalR, 3);
+  assert.ok([0.1, 0.2, 0.3, 0.4].some((b) => Math.abs(p.burnRate - b) < 1e-12));
+
+  const burn = p.burnRate;
+  p.update();
+  assert.equal(p.y, 196);
+  assert.ok(Number.isInteger(p.x) && p.x >= 97 && p.x <= 103);
+  assert.ok(Math.abs(p.originalR - (3 - burn)) < 1e-12);
+  assert.equal(p.r, Math.trunc(p.originalR));
+});
+
+test('particle: radius never drops below 1 while burning', () => {
+  const p = new FlameParticle(0, 0, 1);
+  p.burnRate = 0.5;
+  p.originalR = 1.2;
+  p.update();
+  assert.ok(Math.abs(p.originalR - 0.7) < 1e-12);
+  assert.equal(p.r, 1); // trunc(0.7) == 0 -> clamped
+  p.update();
+  p.update();
+  assert.ok(p.originalR <= 0);
+  assert.equal(p.r, 1);
+});
+
+test('flame: expired particles are reborn at the anchor and not updated that frame', () => {
+  const rng = mulberry32(3);
+  const f = new Flame(10, 20, 1, 3, 3, rng);
+  assert.equal(f.flameParticles.length, 3);
+  for (const p of f.flameParticles) p.originalR = 0;
+
+  f.step();
+  assert.equal(f.flameParticles.length, 3);
+  for (const p of f.flameParticles) {
+    assert.equal(p.y, 20);
+    assert.ok(p.x >= 5 && p.x <= 15);
+    assert.ok(p.r >= 1 && p.r <= 3);
+    assert.equal(p.originalR, p.r);
+  }
+
+  const before = f.flameParticles.map((p) => p.y);
+  f.step();
+  f.flameParticles.forEach((p, i) => assert.ok(p.y < before[i]));
+});
+
+test('flame: first spawn uses radii 1..4, respawns use the flame maxRadius', () => {
+  const f = new Flame(0, 0, 10, 50, 2, mulberry32(11));
+  assert.equal(f.flameParticles.length, 500);
+  assert.ok(f.flameParticles.some((p) => p.r === 4));
+  for (const p of f.flameParticles) p.originalR = 0;
+  f.step();
+  for (const p of f.flameParticles) assert.ok(p.r >= 1 && p.r <= 2);
+});
+
+test('makeFlames: 21 hand flames of 75 particles anchored at 375,325', () => {
+  const flames = makeFlames(21, 3, 25, 4);
+  assert.equal(flames.length, 21);
+  for (const f of flames) {
+    assert.equal(f.x, FLAME_START.x);
+    assert.equal(f.y, FLAME_START.y);
+    assert.equal(f.flameParticles.length, 75);
+  }
+});
+
+test('particle colours are channel swapped', () => {
+  assert.deepEqual(particleColor(4), [65, 100, 232]);
+  assert.deepEqual(particleColor(3), [65, 100, 232]);
+  assert.deepEqual(particleColor(2), [109, 197, 232]);
+  assert.deepEqual(particleColor(1), [50, 50, 92]);
+});
+
+test('median: odd, even and flattened hand landmarks', () => {
+  assert.equal(median([3, 1, 2]), 2);
+  assert.equal(median([4, 1, 3, 2]), 2.5);
+  assert.ok(Number.isNaN(median([])));
+  const hand = lms(Array.from({ length: 21 }, (_, i) => [i, i]));
+  assert.equal(landmarkMedian(hand), 10);
+});
+
+test('hand switch: needs more than 0.12 s of proximity, then locks until the hands separate', () => {
+  const near = lms(Array.from({ length: 21 }, () => [0.5, 0.5]));
+  const near2 = lms(Array.from({ length: 21 }, () => [0.55, 0.55]));
+  const far = lms(Array.from({ length: 21 }, () => [0.9, 0.9]));
+  const sw = new HandSwitch();
+  assert.equal(sw.activeHand, 'left');
+
+  assert.equal(sw.update(near, far, 1.0), 'left');
+  assert.equal(sw.lastSwitch, null);
+  assert.equal(sw.lockSwitch, false);
+
+  assert.equal(sw.update(near, near2, 2.0), 'left');
+  assert.equal(sw.lastSwitch, 2.0);
+  assert.equal(sw.update(near, near2, 2.0625), 'left');
+  assert.equal(sw.update(near, near2, 2.125), 'right');
+  assert.equal(sw.lockSwitch, true);
+  assert.equal(sw.lastSwitch, null);
+
+  assert.equal(sw.update(near, near2, 2.5), 'right');
+  assert.equal(sw.update(near, near2, 5.0), 'right');
+
+  assert.equal(sw.update(near, far, 6.0), 'right'); // separation only releases the lock
+  assert.equal(sw.lockSwitch, false);
+  assert.equal(sw.update(near, near2, 6.01), 'left'); // stale timer: toggles immediately
+  assert.equal(sw.lockSwitch, true);
+});
+
+test('hand switch: 0.10 boundary and medians kept while a hand is lost', () => {
+  const a = lms(Array.from({ length: 21 }, () => [0.5, 0.5]));
+  const b = lms(Array.from({ length: 21 }, () => [0.6, 0.6]));
+  const sw = new HandSwitch();
+  assert.equal(sw.update(a, b, 1.0), 'left');
+  assert.equal(sw.lastSwitch, 1.0); // gap of exactly 0.10 counts as close
+
+  sw.update(null, null, 1.5);
+  sw.update([], [], 1.5);
+  assert.equal(sw.leftMedian, 0.5);
+  assert.equal(sw.rightMedian, 0.6);
+
+  const onlyLeft = new HandSwitch();
+  onlyLeft.update(a, null, 1.0);
+  assert.equal(onlyLeft.rightMedian, 0);
+  assert.equal(onlyLeft.lastSwitch, null);
+  onlyLeft.update(null, a, 1.1);
+  assert.equal(onlyLeft.leftMedian, 0.5);
+  assert.equal(onlyLeft.lastSwitch, 1.1);
+});
+
+test('hand: landmarks move the flames, a lost hand parks them off screen', () => {
+  const flames = makeFlames(21, 3, 25, 4);
+  const parked = () => flames.every((f) => f.x === -500 && f.y === -500);
+  placeHand(flames, null);
+  assert.ok(parked());
+
+  const hand = lms(Array.from({ length: 21 }, (_, i) => [i / 40, 0.25]));
+  placeHand(flames, hand);
+  flames.forEach((f, i) => {
+    assert.equal(f.x, (i / 40) * 800);
+    assert.equal(f.y, 150);
+  });
+  placeHand(flames, null);
+  assert.ok(parked());
+});
+
+test('iris: all four flames sit on the highest-index iris point', () => {
+  const f = face();
+  f[474] = { x: 0.1, y: 0.1 };
+  f[475] = { x: 0.2, y: 0.2 };
+  f[476] = { x: 0.3, y: 0.3 };
+  f[477] = { x: 0.4, y: 0.5 };
+  const flames = makeFlames(4, 1, 15, 3);
+  placeIris(flames, f, LEFT_IRIS_LANDMARKS);
+  assert.ok(flames.every((fl) => Math.abs(fl.x - 320) <= 15 && Math.abs(fl.y - 300) <= 15));
+
+  f[469] = { x: 0.1, y: 0.1 };
+  f[472] = { x: 0.6, y: 0.2 };
+  placeIris(flames, f, RIGHT_IRIS_LANDMARKS);
+  assert.ok(flames.every((fl) => Math.abs(fl.x - 480) <= 15 && Math.abs(fl.y - 120) <= 15));
+
+  placeIris(flames, face(468), LEFT_IRIS_LANDMARKS); // no refined landmarks
+  assert.ok(flames.every(isParked));
+  placeIris(flames, null, RIGHT_IRIS_LANDMARKS);
+  assert.ok(flames.every(isParked));
+});
+
+function faceWithMouth(lowerY) {
+  const f = face();
+  MOUTH_LANDMARKS.forEach((i, k) => {
+    f[i] = { x: (k + 1) / 100, y: k < 10 ? 0.5 : lowerY };
+  });
+  return f;
+}
+
+test('mouth: flames only when the vertical span exceeds 36 px, each on its own landmark', () => {
+  assert.equal(MOUTH_LANDMARKS.length, 20);
+  assert.deepEqual([...MOUTH_LANDMARKS], [...MOUTH_LANDMARKS].sort((a, b) => a - b));
+
+  const closed = faceWithMouth(0.561); // 300 vs 336
+  assert.equal(mouthGapPx(closed), 36);
+  const flames = makeFlames(20, 1, 15, 3);
+  placeMouth(flames, closed);
+  assert.ok(flames.every(isParked));
+
+  const open = faceWithMouth(0.562); // 300 vs 337
+  assert.equal(mouthGapPx(open), 37);
+  placeMouth(flames, open);
+  flames.forEach((fl, k) => {
+    const lm = open[MOUTH_LANDMARKS[k]];
+    assert.ok(Math.abs(fl.x - Math.trunc(lm.x * 800)) <= 15);
+    assert.ok(Math.abs(fl.y - Math.trunc(lm.y * 600)) <= 15);
+  });
+
+  placeMouth(flames, null);
+  assert.ok(flames.every(isParked));
+  assert.equal(mouthGapPx(face(10)), null);
+});
+
+test('fixed step: 60 Hz accumulator with at most five catch-up steps', () => {
+  const s = new FixedStep(60, 5);
+  let ticks = 0;
+  const tick = () => ticks++;
+  assert.equal(s.advance(0, tick), 0);
+  assert.equal(s.advance(1 / 60, tick), 1);
+  assert.equal(s.advance(0.05, tick), 3);
+  assert.equal(s.advance(1, tick), 5);
+  assert.ok(s.acc < s.step);
+  assert.equal(ticks, 9);
+});
+
+test('gaussian kernel: 21 taps, symmetric, normalised', () => {
+  const k = gaussianKernel(21, 3.5);
+  assert.equal(k.length, 21);
+  let sum = 0;
+  for (let i = 0; i < 21; i++) {
+    sum += k[i];
+    assert.ok(Math.abs(k[i] - k[20 - i]) < 1e-7);
+  }
+  assert.ok(Math.abs(sum - 1) < 1e-6);
+  assert.equal(k[10], Math.max(...k));
+});
