@@ -11,6 +11,7 @@ import {
   FixedStep,
   HandSwitch,
   SnapDetector,
+  flameAfterSnap,
   gaussianKernel,
   landmarkMedian,
   makeFlames,
@@ -324,4 +325,12 @@ test('snap: ignores an opened pinch, a brief touch, a slow release and a repeat'
   assert.deepEqual(play([[0, ready], [40, released]]), []);
   assert.deepEqual(play([[0, ready], [90, ready], [400, released]]), []);
   assert.deepEqual(play([[0, ready], [90, ready], [130, released], [170, ready], [260, ready], [300, released]]), [130]);
+});
+
+test('snap action: lights, puts out, moves, or only switches', () => {
+  assert.deepEqual(flameAfterSnap({ hand: 'left', lit: true }, 'left', false), { hand: 'left', lit: false });
+  assert.deepEqual(flameAfterSnap({ hand: 'left', lit: false }, 'left', false), { hand: 'left', lit: true });
+  assert.deepEqual(flameAfterSnap({ hand: 'left', lit: true }, 'right', false), { hand: 'right', lit: true });
+  assert.deepEqual(flameAfterSnap({ hand: 'left', lit: true }, 'left', true), { hand: 'right', lit: true });
+  assert.deepEqual(flameAfterSnap({ hand: 'left', lit: false }, 'left', true), { hand: 'right', lit: true });
 });

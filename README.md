@@ -33,6 +33,9 @@ http://localhost:8000, then click "Start webcam", "Load sample video" or pick a 
 Face and hand detection each run in a Web Worker. "Holistic model" swaps them for the slower single
 Holistic model.
 
+Snap your fingers to light the flame on that hand, or put it out if that hand already has it. "Snap passes
+the flame to the other hand" makes any snap switch hands instead.
+
 "Sync picture to tracking" draws each frame with its own landmarks. Untick it for smoother video with
 effects that trail behind.
 

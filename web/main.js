@@ -6,12 +6,15 @@ import {
   FixedStep,
   assignSides,
   HandSwitch,
+  SnapDetector,
+  flameAfterSnap,
   gaussianKernel,
   makeFlames,
   particleColor,
   placeHand,
   GLIDE_MS,
   PARK,
+  park,
   placeIris,
   placeMouth,
 } from './flame.js';
@@ -78,6 +81,7 @@ const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
 
 const holisticInput = document.getElementById('holistic');
+const snapSwitchInput = document.getElementById('snap-switch');
 const mirrorInput = document.getElementById('mirror');
 const syncInput = document.getElementById('sync');
 const makeCanvas = () => Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT });
@@ -110,6 +114,8 @@ let generation = 0;
 let landmarks = { face: null, leftHand: null, rightHand: null };
 let runLabel = '';
 let glide = null;
+let lit = true;
+const snaps = { left: new SnapDetector(), right: new SnapDetector() };
 
 const VERT = `#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -384,7 +390,8 @@ function frame(now) {
   const activeLandmarks = handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand;
   // now is the frame's start, which can precede the switch
   const progress = glide ? Math.max(0, now - glide.start) / GLIDE_MS : 1;
-  placeHand(handFlames, activeLandmarks, glide?.from, progress);
+  if (lit) placeHand(handFlames, activeLandmarks, glide?.from, progress);
+  else park(handFlames);
   placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS);
   placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS);
   placeMouth(mouthFlames, landmarks.face);
@@ -431,6 +438,21 @@ function resetWorkers() {
   contours = null;
 }
 
+function moveFlame(change) {
+  const before = handSwitch.activeHand;
+  change();
+  if (handSwitch.activeHand === before) return;
+  // Parked flames have no visible position to glide from
+  const from = handFlames[0].x === PARK.x ? null : handFlames.map(({ x, y }) => ({ x, y }));
+  glide = from && { from, start: performance.now() };
+}
+
+function onSnap(side) {
+  const next = flameAfterSnap({ hand: handSwitch.activeHand, lit }, side, snapSwitchInput.checked);
+  handSwitch.activeHand = next.hand;
+  lit = next.lit;
+}
+
 function onWorkerMessage(channel, msg) {
   if (msg.type === 'ready') {
     channel.ready = true;
@@ -462,10 +484,10 @@ function onWorkerMessage(channel, msg) {
   channel.lastNow = now;
   // Runs between renders, so a hand toggle applies on the next render, as in soul_flame.py
   if (channel.parts.includes('leftHand')) {
-    const before = handSwitch.activeHand;
-    const after = handSwitch.update(found.leftHand, found.rightHand, now / 1000);
-    // Parked flames have no visible position to glide from
-    if (after !== before) glide = handFlames[0].x === PARK.x ? null : { from: handFlames.map(({ x, y }) => ({ x, y })), start: now };
+    moveFlame(() => handSwitch.update(found.leftHand, found.rightHand, now / 1000));
+    for (const side of ['left', 'right']) {
+      if (snaps[side].update(found[`${side}Hand`], now)) moveFlame(() => onSnap(side));
+    }
   }
   if (msg.error) setStatus(`Detection failed: ${msg.error}`, true);
 }
@@ -502,6 +524,7 @@ syncInput.addEventListener('change', () => {
 
 function detachVideo() {
   glide = null;
+  lit = true;
   hasShown = false;
   Object.assign(staged, { face: null, leftHand: null, rightHand: null });
   generation++;

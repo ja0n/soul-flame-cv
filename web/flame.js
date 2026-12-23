@@ -209,6 +209,11 @@ export class SnapDetector {
   }
 }
 
+export function flameAfterSnap({ hand, lit }, snapped, switchOnly) {
+  if (switchOnly) return { hand: hand === 'left' ? 'right' : 'left', lit: true };
+  return { hand: snapped, lit: !(lit && hand === snapped) };
+}
+
 // Particles move per step, so a fixed rate keeps flame speed independent of FPS
 export class FixedStep {
   constructor(hz = 60, maxSteps = 5) {
