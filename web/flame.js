@@ -7,9 +7,6 @@ export const HEIGHT = 600;
 export const FLAME_START = { x: 375, y: 325 };
 // FlameParticle.max_radius only governs the first spawn; respawns use the Flame's maxRadius
 export const INITIAL_MAX_RADIUS = 4;
-export const GLIDE_MS = 450;
-// Peak height as a fraction of the distance travelled
-const GLIDE_ARC = 0.25;
 export const PARK = { x: -500, y: -500 };
 
 export const LEFT_IRIS_LANDMARKS = [474, 475, 476, 477];
@@ -20,19 +17,14 @@ export const IRIS_LANDMARK_COUNT = 478;
 export const MOUTH_LANDMARKS = [
   0, 17, 37, 39, 40, 61, 84, 91, 146, 181, 185, 267, 269, 270, 306, 314, 321, 375, 405, 409,
 ];
-export const MOUTH_OPEN_PX = 36;
-const JITTER = 15;
-const SPAWN_X_JITTER = 5;
 
 export function randInt(rng, lo, hi) {
   return lo + Math.floor(rng() * (hi - lo + 1));
 }
 
-// On-screen values: particles.py swaps red and blue after picking a colour
-export function particleColor(r) {
-  if (r === 4 || r === 3) return [65, 100, 232];
-  if (r === 2) return [109, 197, 232];
-  return [50, 50, 92];
+export function particleColor(r, colours) {
+  if (r >= 3) return colours.large;
+  return r === 2 ? colours.medium : colours.small;
 }
 
 export function median(values) {
@@ -49,77 +41,69 @@ export function landmarkMedian(landmarks) {
   return median(v);
 }
 
+// r is the stage of life, burning down to 1, and sets speed and colour
 export class FlameParticle {
-  constructor(x, y, r, rng = Math.random) {
+  constructor(x, y, r, params, rng = Math.random) {
     this.x = x;
     this.y = y;
     this.r = r;
     this.originalR = r;
-    this.burnRate = 0.1 * randInt(rng, 1, 4);
+    this.params = params;
+    this.burnRate = params.burnMin + ((params.burnMax - params.burnMin) * randInt(rng, 0, 3)) / 3;
     this.rng = rng;
   }
 
   update() {
-    this.y -= 7 - this.r;
-    this.x += randInt(this.rng, -this.r, this.r);
+    const { rise, variationX, variationY } = this.params;
+    this.y -= rise - this.r;
+    if (variationY) this.y += randInt(this.rng, -this.r, this.r) * variationY;
+    this.x += randInt(this.rng, -this.r, this.r) * variationX;
     this.originalR -= this.burnRate;
     this.r = Math.trunc(this.originalR);
     if (this.r <= 0) this.r = 1;
   }
 }
 
+// Separate from r, so resizing does not change the motion
+export function particleSize(r, { sizeMin, sizeMax, maxRadius }) {
+  return Math.max(1, Math.round(sizeMin + ((sizeMax - sizeMin) * (r - 1)) / (maxRadius - 1)));
+}
+
 export class Flame {
-  constructor(
-    x = FLAME_START.x,
-    y = FLAME_START.y,
-    flameIntensity = 3,
-    intensityRatio = 25,
-    maxRadius = INITIAL_MAX_RADIUS,
-    rng = Math.random,
-  ) {
+  // params is read live, so edits apply while the flame burns
+  constructor(x, y, params, rng = Math.random) {
     this.x = x;
     this.y = y;
-    this.flameIntensity = flameIntensity;
-    this.intensityRatio = intensityRatio;
-    this.maxRadius = maxRadius;
+    this.params = params;
     this.rng = rng;
-    this.flameParticles = [];
-    for (let i = 0; i < flameIntensity * intensityRatio; i++) {
-      this.flameParticles.push(
-        new FlameParticle(
-          x + randInt(rng, -SPAWN_X_JITTER, SPAWN_X_JITTER),
-          y,
-          randInt(rng, 1, INITIAL_MAX_RADIUS),
-          rng,
-        ),
-      );
-    }
+    this.flameParticles = Array.from({ length: params.count }, () => this.spawn(INITIAL_MAX_RADIUS));
+  }
+
+  spawn(maxRadius) {
+    const { rng, params } = this;
+    const x = this.x + randInt(rng, -params.spawnWidth, params.spawnWidth);
+    return new FlameParticle(x, this.y, randInt(rng, 1, maxRadius), params, rng);
   }
 
   step() {
+    const { count, maxRadius } = this.params;
     const alive = [];
-    for (const p of this.flameParticles) {
+    for (const p of this.flameParticles.slice(0, count)) {
       if (p.originalR <= 0) {
         // a reborn particle is not updated on the frame it spawns, as in particles.py
-        alive.push(
-          new FlameParticle(
-            this.x + randInt(this.rng, -SPAWN_X_JITTER, SPAWN_X_JITTER),
-            this.y,
-            randInt(this.rng, 1, this.maxRadius),
-            this.rng,
-          ),
-        );
+        alive.push(this.spawn(maxRadius));
         continue;
       }
       p.update();
       alive.push(p);
     }
+    while (alive.length < count) alive.push(this.spawn(maxRadius));
     this.flameParticles = alive;
   }
 }
 
-export function makeFlames(count, intensity, ratio, maxRadius) {
-  return Array.from({ length: count }, () => new Flame(FLAME_START.x, FLAME_START.y, intensity, ratio, maxRadius));
+export function makeFlames(count, params) {
+  return Array.from({ length: count }, () => new Flame(FLAME_START.x, FLAME_START.y, params));
 }
 
 export class HandSwitch {
@@ -159,19 +143,10 @@ const THUMB_TIP = 4;
 const MIDDLE_KNUCKLE = 9;
 const MIDDLE_TIP = 12;
 
-// Distances are in palm lengths, to work at any distance from the camera
-export const SNAP = {
-  touch: 0.3,
-  apart: 0.5,
-  curl: 0.2, // Drop of the middle fingertip towards the wrist
-  holdMs: 80,
-  windowMs: 200,
-  cooldownMs: 500,
-};
-
 // The release is faster than a camera frame, so compare the hand before and after it
 export class SnapDetector {
-  constructor() {
+  constructor(params) {
+    this.params = params;
     this.touchSince = null;
     this.lastTouch = null;
     this.touchReach = 0;
@@ -180,7 +155,8 @@ export class SnapDetector {
 
   // now is in milliseconds
   update(landmarks, now) {
-    if (this.lastTouch !== null && now - this.lastTouch > SNAP.windowMs) this.touchSince = this.lastTouch = null;
+    const { touch, apart, curl, holdMs, windowMs, cooldownMs } = this.params;
+    if (this.lastTouch !== null && now - this.lastTouch > windowMs) this.touchSince = this.lastTouch = null;
     // Motion blur can hide the hand mid-snap, so a gap does not cancel it
     if (!landmarks) return false;
     const dist = (a, b) =>
@@ -188,7 +164,7 @@ export class SnapDetector {
     const palm = dist(WRIST, MIDDLE_KNUCKLE) || 1;
     const gap = dist(THUMB_TIP, MIDDLE_TIP) / palm;
     const reach = dist(WRIST, MIDDLE_TIP) / palm;
-    if (gap < SNAP.touch) {
+    if (gap < touch) {
       this.touchSince ??= now;
       this.lastTouch = now;
       this.touchReach = reach;
@@ -197,10 +173,10 @@ export class SnapDetector {
     // Unlike opening a pinch, a snap drives the middle finger into the palm
     const snapped =
       this.touchSince !== null &&
-      this.lastTouch - this.touchSince >= SNAP.holdMs &&
-      now - this.lastSnap >= SNAP.cooldownMs &&
-      gap > SNAP.apart &&
-      this.touchReach - reach >= SNAP.curl;
+      this.lastTouch - this.touchSince >= holdMs &&
+      now - this.lastSnap >= cooldownMs &&
+      gap > apart &&
+      this.touchReach - reach >= curl;
     if (snapped) {
       this.lastSnap = now;
       this.touchSince = this.lastTouch = null;
@@ -256,7 +232,7 @@ export function park(flames) {
 }
 
 // from is where the flames were at a hand switch, t the progress from there
-export function placeHand(flames, landmarks, from = null, t = 1) {
+export function placeHand(flames, landmarks, arc = 0, from = null, t = 1) {
   park(flames);
   const gliding = from && t < 1;
   // Hands often hide each other while switching, so wait at the old one
@@ -265,7 +241,7 @@ export function placeHand(flames, landmarks, from = null, t = 1) {
     const to = landmarks ? { x: landmarks[i].x * WIDTH, y: landmarks[i].y * HEIGHT } : from[i];
     const a = gliding ? from[i] : to;
     const k = gliding ? 1 - (1 - t) ** 3 : 1;
-    const lift = gliding ? Math.sin(Math.PI * k) * GLIDE_ARC * Math.hypot(to.x - a.x, to.y - a.y) : 0;
+    const lift = gliding ? Math.sin(Math.PI * k) * arc * Math.hypot(to.x - a.x, to.y - a.y) : 0;
     flames[i].x = a.x + (to.x - a.x) * k;
     flames[i].y = a.y + (to.y - a.y) * k - lift;
   }
@@ -283,15 +259,15 @@ export function irisAnchor(landmarks, indices) {
 }
 
 // find_mesh_in_face appends in landmark order, so the last iris point is the highest index
-export function placeIris(flames, landmarks, indices, rng = Math.random) {
+export function placeIris(flames, landmarks, indices, { jitter }, rng = Math.random) {
   park(flames);
   const anchor = irisAnchor(landmarks, indices);
   if (!anchor) return;
   const x = px(anchor.lm.x, WIDTH);
   const y = px(anchor.lm.y, HEIGHT);
   for (const f of flames) {
-    f.x = x + randInt(rng, -JITTER, JITTER);
-    f.y = y + randInt(rng, -JITTER, JITTER);
+    f.x = x + randInt(rng, -jitter, jitter);
+    f.y = y + randInt(rng, -jitter, jitter);
   }
 }
 
@@ -309,14 +285,14 @@ export function mouthGapPx(landmarks) {
   return maxY - minY;
 }
 
-export function placeMouth(flames, landmarks, rng = Math.random) {
+export function placeMouth(flames, landmarks, { jitter, openPx }, rng = Math.random) {
   park(flames);
   const gap = mouthGapPx(landmarks);
-  if (gap === null || gap <= MOUTH_OPEN_PX) return;
+  if (gap === null || gap <= openPx) return;
   for (let i = 0; i < flames.length && i < MOUTH_LANDMARKS.length; i++) {
     const lm = landmarks[MOUTH_LANDMARKS[i]];
-    flames[i].x = px(lm.x, WIDTH) + randInt(rng, -JITTER, JITTER);
-    flames[i].y = px(lm.y, HEIGHT) + randInt(rng, -JITTER, JITTER);
+    flames[i].x = px(lm.x, WIDTH) + randInt(rng, -jitter, jitter);
+    flames[i].y = px(lm.y, HEIGHT) + randInt(rng, -jitter, jitter);
   }
 }
 

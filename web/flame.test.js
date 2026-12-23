@@ -18,10 +18,14 @@ import {
   median,
   mouthGapPx,
   particleColor,
+  particleSize,
   placeHand,
   placeIris,
   placeMouth,
 } from './flame.js';
+import { DEFAULTS, mergeParams } from './params.js';
+
+const { eyes, mouth, hands } = DEFAULTS;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -41,7 +45,7 @@ const isParked = (f) => f.x === -500 && f.y === -500;
 
 test('particle: initial state, motion and burn-down', () => {
   const rng = mulberry32(7);
-  const p = new FlameParticle(100, 200, 3, rng);
+  const p = new FlameParticle(100, 200, 3, hands, rng);
   assert.equal(p.r, 3);
   assert.equal(p.originalR, 3);
   assert.ok([0.1, 0.2, 0.3, 0.4].some((b) => Math.abs(p.burnRate - b) < 1e-12));
@@ -55,7 +59,7 @@ test('particle: initial state, motion and burn-down', () => {
 });
 
 test('particle: radius never drops below 1 while burning', () => {
-  const p = new FlameParticle(0, 0, 1);
+  const p = new FlameParticle(0, 0, 1, hands);
   p.burnRate = 0.5;
   p.originalR = 1.2;
   p.update();
@@ -69,7 +73,7 @@ test('particle: radius never drops below 1 while burning', () => {
 
 test('flame: expired particles are reborn at the anchor and not updated that frame', () => {
   const rng = mulberry32(3);
-  const f = new Flame(10, 20, 1, 3, 3, rng);
+  const f = new Flame(10, 20, { ...eyes, count: 3 }, rng);
   assert.equal(f.flameParticles.length, 3);
   for (const p of f.flameParticles) p.originalR = 0;
 
@@ -88,7 +92,7 @@ test('flame: expired particles are reborn at the anchor and not updated that fra
 });
 
 test('flame: first spawn uses radii 1..4, respawns use the flame maxRadius', () => {
-  const f = new Flame(0, 0, 10, 50, 2, mulberry32(11));
+  const f = new Flame(0, 0, { ...hands, count: 500, maxRadius: 2 }, mulberry32(11));
   assert.equal(f.flameParticles.length, 500);
   assert.ok(f.flameParticles.some((p) => p.r === 4));
   for (const p of f.flameParticles) p.originalR = 0;
@@ -97,7 +101,7 @@ test('flame: first spawn uses radii 1..4, respawns use the flame maxRadius', () 
 });
 
 test('makeFlames: 21 hand flames of 75 particles anchored at 375,325', () => {
-  const flames = makeFlames(21, 3, 25, 4);
+  const flames = makeFlames(21, hands);
   assert.equal(flames.length, 21);
   for (const f of flames) {
     assert.equal(f.x, FLAME_START.x);
@@ -106,11 +110,12 @@ test('makeFlames: 21 hand flames of 75 particles anchored at 375,325', () => {
   }
 });
 
-test('particle colours are channel swapped', () => {
-  assert.deepEqual(particleColor(4), [65, 100, 232]);
-  assert.deepEqual(particleColor(3), [65, 100, 232]);
-  assert.deepEqual(particleColor(2), [109, 197, 232]);
-  assert.deepEqual(particleColor(1), [50, 50, 92]);
+test('particle colour and size follow the stage of life', () => {
+  const { large, medium, small } = DEFAULTS.colours;
+  assert.deepEqual([4, 3, 2, 1].map((r) => particleColor(r, DEFAULTS.colours)), [large, large, medium, small]);
+  for (const group of [eyes, mouth, hands]) assert.deepEqual([1, 2, 3, 4].map((r) => particleSize(r, group)), [3, 6, 9, 12]);
+  assert.equal(particleSize(4, { ...hands, sizeMax: 30 }), 30);
+  assert.equal(particleSize(4, { ...eyes, sizeMin: 20, sizeMax: 1 }), 1);
 });
 
 test('median: odd, even and flattened hand landmarks', () => {
@@ -170,7 +175,7 @@ test('hand switch: 0.10 boundary and medians kept while a hand is lost', () => {
 });
 
 test('hand: landmarks move the flames, a lost hand parks them off screen', () => {
-  const flames = makeFlames(21, 3, 25, 4);
+  const flames = makeFlames(21, hands);
   const parked = () => flames.every((f) => f.x === -500 && f.y === -500);
   placeHand(flames, null);
   assert.ok(parked());
@@ -191,18 +196,18 @@ test('iris: all four flames sit on the highest-index iris point', () => {
   f[475] = { x: 0.2, y: 0.2 };
   f[476] = { x: 0.3, y: 0.3 };
   f[477] = { x: 0.4, y: 0.5 };
-  const flames = makeFlames(4, 1, 15, 3);
-  placeIris(flames, f, LEFT_IRIS_LANDMARKS);
+  const flames = makeFlames(4, eyes);
+  placeIris(flames, f, LEFT_IRIS_LANDMARKS, eyes);
   assert.ok(flames.every((fl) => Math.abs(fl.x - 320) <= 15 && Math.abs(fl.y - 300) <= 15));
 
   f[469] = { x: 0.1, y: 0.1 };
   f[472] = { x: 0.6, y: 0.2 };
-  placeIris(flames, f, RIGHT_IRIS_LANDMARKS);
+  placeIris(flames, f, RIGHT_IRIS_LANDMARKS, eyes);
   assert.ok(flames.every((fl) => Math.abs(fl.x - 480) <= 15 && Math.abs(fl.y - 120) <= 15));
 
-  placeIris(flames, face(468), LEFT_IRIS_LANDMARKS); // no refined landmarks
+  placeIris(flames, face(468), LEFT_IRIS_LANDMARKS, eyes); // no refined landmarks
   assert.ok(flames.every(isParked));
-  placeIris(flames, null, RIGHT_IRIS_LANDMARKS);
+  placeIris(flames, null, RIGHT_IRIS_LANDMARKS, eyes);
   assert.ok(flames.every(isParked));
 });
 
@@ -220,20 +225,20 @@ test('mouth: flames only when the vertical span exceeds 36 px, each on its own l
 
   const closed = faceWithMouth(0.561); // 300 vs 336
   assert.equal(mouthGapPx(closed), 36);
-  const flames = makeFlames(20, 1, 15, 3);
-  placeMouth(flames, closed);
+  const flames = makeFlames(20, mouth);
+  placeMouth(flames, closed, mouth);
   assert.ok(flames.every(isParked));
 
   const open = faceWithMouth(0.562); // 300 vs 337
   assert.equal(mouthGapPx(open), 37);
-  placeMouth(flames, open);
+  placeMouth(flames, open, mouth);
   flames.forEach((fl, k) => {
     const lm = open[MOUTH_LANDMARKS[k]];
     assert.ok(Math.abs(fl.x - Math.trunc(lm.x * 800)) <= 15);
     assert.ok(Math.abs(fl.y - Math.trunc(lm.y * 600)) <= 15);
   });
 
-  placeMouth(flames, null);
+  placeMouth(flames, null, mouth);
   assert.ok(flames.every(isParked));
   assert.equal(mouthGapPx(face(10)), null);
 });
@@ -280,21 +285,21 @@ test('hand switch: the flame stays put until both hands have been seen', () => {
 });
 
 test('hand switch: flames glide to the new hand, waiting while it is hidden', () => {
-  const flames = makeFlames(21, 1, 1, 4);
+  const flames = makeFlames(21, hands);
   const from = flames.map(() => ({ x: 100, y: 100 }));
   const hand = lms(Array.from({ length: 21 }, () => [0.625, 1 / 6]));
   const at = (x, y) => flames.every((f) => f.x === x && f.y === y);
-  placeHand(flames, hand, from, 0);
+  placeHand(flames, hand, 0.25, from, 0);
   assert.ok(at(100, 100));
-  placeHand(flames, hand, from, 0.25);
+  placeHand(flames, hand, 0.25, from, 0.25);
   assert.ok(flames[0].x > 300, 'leaves fast');
-  placeHand(flames, hand, from, 1 - Math.cbrt(0.5));
+  placeHand(flames, hand, 0.25, from, 1 - Math.cbrt(0.5));
   assert.ok(Math.hypot(flames[0].x - 300, flames[0].y) < 1e-6, 'peaks a quarter of the distance above the line');
-  placeHand(flames, hand, from, 1);
+  placeHand(flames, hand, 0.25, from, 1);
   assert.ok(at(500, 100));
-  placeHand(flames, null, from, 0.5);
+  placeHand(flames, null, 0.25, from, 0.5);
   assert.ok(at(100, 100));
-  placeHand(flames, null, from, 1);
+  placeHand(flames, null, 0.25, from, 1);
   assert.ok(at(-500, -500));
 });
 
@@ -311,7 +316,7 @@ const ready = handWith([0.4, 1.1], [0.3, 1.2]);
 const released = handWith([0.6, 1.2], [0.2, 0.5]);
 const opened = handWith([0.9, 0.9], [0, 1.9]);
 
-function play(frames, detector = new SnapDetector()) {
+function play(frames, detector = new SnapDetector(DEFAULTS.snap)) {
   return frames.filter(([now, hand]) => detector.update(hand, now)).map(([now]) => now);
 }
 
@@ -333,4 +338,48 @@ test('snap action: lights, puts out, moves, or only switches', () => {
   assert.deepEqual(flameAfterSnap({ hand: 'left', lit: true }, 'right', false), { hand: 'right', lit: true });
   assert.deepEqual(flameAfterSnap({ hand: 'left', lit: true }, 'left', true), { hand: 'right', lit: true });
   assert.deepEqual(flameAfterSnap({ hand: 'left', lit: false }, 'left', true), { hand: 'right', lit: true });
+});
+
+test('params: edits apply to burning flames', () => {
+  const group = { ...hands, rise: 10, variationX: 0, count: 5 };
+  const flame = new Flame(100, 300, group, mulberry32(5));
+  const p = flame.flameParticles[0];
+  const { x, y, r } = p;
+  flame.step();
+  assert.deepEqual([p.x, p.y], [x, y - (10 - r)]);
+
+  group.variationY = 2;
+  const drops = flame.flameParticles.map((q) => [q, q.y - (10 - q.r)]);
+  flame.step();
+  assert.ok(drops.some(([q, still]) => q.y !== still));
+
+  group.count = 8;
+  flame.step();
+  assert.equal(flame.flameParticles.length, 8);
+  group.count = 0;
+  flame.step();
+  assert.equal(flame.flameParticles.length, 0);
+});
+
+test('params: burn rates span the chosen range', () => {
+  const rates = new Flame(0, 0, { ...hands, burnMin: 0.5, burnMax: 0.8, count: 200 }, mulberry32(9)).flameParticles.map((p) => p.burnRate);
+  assert.ok(Math.abs(Math.min(...rates) - 0.5) < 1e-9 && Math.abs(Math.max(...rates) - 0.8) < 1e-9);
+});
+
+test('params: saved values are merged only when valid', () => {
+  assert.deepEqual(mergeParams(null), DEFAULTS);
+  assert.deepEqual(mergeParams('junk'), DEFAULTS);
+  const merged = mergeParams({
+    hands: { sizeMax: 20, rise: '9', count: null, unknown: 1 },
+    view: { mirror: true, sync: 'no' },
+    colours: 3,
+    gone: { a: 1 },
+  });
+  assert.deepEqual(merged, {
+    ...DEFAULTS,
+    hands: { ...hands, sizeMax: 20 },
+    view: { ...DEFAULTS.view, mirror: true },
+  });
+  merged.eyes.sizeMin = 99;
+  assert.notEqual(DEFAULTS.eyes.sizeMin, 99);
 });

@@ -11,13 +11,14 @@ import {
   gaussianKernel,
   makeFlames,
   particleColor,
+  particleSize,
   placeHand,
-  GLIDE_MS,
   PARK,
   park,
   placeIris,
   placeMouth,
 } from './flame.js';
+import { mergeParams } from './params.js';
 
 const KSIZE = 21;
 const SIGMA = 3.5; // What cv2.GaussianBlur derives for ksize 21 with sigma 0
@@ -40,42 +41,42 @@ function setStatus(text, isError = false) {
   statusEl.setAttribute('role', isError ? 'alert' : 'status');
 }
 
+const params = mergeParams(null);
+const sprites = new Map();
+
 // The bright core replaces the halo instead of blending, as pygame.draw.circle does
-function makeSprites() {
-  const sprites = {};
-  for (let r = 1; r <= 4; r++) {
-    const outer = r * 12;
-    const inner = r * 3;
-    const size = outer * 2 + 2; // 1px margin keeps the halo edge from clipping
-    const c = size / 2;
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = size;
-    const g = canvas.getContext('2d');
-    const [cr, cg, cb] = particleColor(r);
-    const disc = (radius) => {
-      g.beginPath();
-      g.arc(c, c, radius, 0, Math.PI * 2);
-      g.fill();
-    };
-    g.fillStyle = `rgba(${cr},${cg},${cb},${11 / 255})`;
-    disc(outer);
-    g.globalCompositeOperation = 'destination-out';
-    g.fillStyle = '#000';
-    disc(inner);
-    g.globalCompositeOperation = 'source-over';
-    g.fillStyle = `rgba(${cr},${cg},${cb},${133 / 255})`;
-    disc(inner);
-    sprites[r] = { canvas, half: c };
-  }
-  return sprites;
+function makeSprite(r, group) {
+  const inner = particleSize(r, group);
+  const outer = inner * group.haloScale;
+  const size = Math.ceil(outer) * 2 + 2; // 1px margin keeps the halo edge from clipping
+  const c = size / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext('2d');
+  g.fillStyle = particleColor(r, params.colours);
+  const disc = (radius, alpha) => {
+    g.globalAlpha = alpha;
+    g.beginPath();
+    g.arc(c, c, radius, 0, Math.PI * 2);
+    g.fill();
+  };
+  disc(outer, group.haloOpacity);
+  g.globalCompositeOperation = 'destination-out';
+  disc(inner, 1);
+  g.globalCompositeOperation = 'source-over';
+  disc(inner, group.coreOpacity);
+  return { canvas, half: c };
 }
 
-const sprites = makeSprites();
+function spriteFor(r, group) {
+  if (!sprites.has(group)) sprites.set(group, []);
+  return (sprites.get(group)[r] ??= makeSprite(r, group));
+}
 
-const handFlames = makeFlames(21, 3, 25, 4);
-const leftIrisFlames = makeFlames(4, 1, 15, 3);
-const rightIrisFlames = makeFlames(4, 1, 15, 3);
-const mouthFlames = makeFlames(20, 1, 15, 3);
+const handFlames = makeFlames(21, params.hands);
+const leftIrisFlames = makeFlames(4, params.eyes);
+const rightIrisFlames = makeFlames(4, params.eyes);
+const mouthFlames = makeFlames(20, params.mouth);
 const allFlames = [...handFlames, ...leftIrisFlames, ...rightIrisFlames, ...mouthFlames];
 const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
@@ -115,7 +116,7 @@ let landmarks = { face: null, leftHand: null, rightHand: null };
 let runLabel = '';
 let glide = null;
 let lit = true;
-const snaps = { left: new SnapDetector(), right: new SnapDetector() };
+const snaps = { left: new SnapDetector(params.snap), right: new SnapDetector(params.snap) };
 
 const VERT = `#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -309,8 +310,8 @@ function createRenderer(gl) {
 
 function drawFlame(flame) {
   for (const p of flame.flameParticles) {
-    const s = sprites[p.r];
-    if (s) ctx.drawImage(s.canvas, p.x - s.half, p.y - s.half);
+    const s = spriteFor(p.r, flame.params);
+    ctx.drawImage(s.canvas, p.x - s.half, p.y - s.half);
   }
 }
 
@@ -389,12 +390,12 @@ function frame(now) {
 
   const activeLandmarks = handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand;
   // now is the frame's start, which can precede the switch
-  const progress = glide ? Math.max(0, now - glide.start) / GLIDE_MS : 1;
-  if (lit) placeHand(handFlames, activeLandmarks, glide?.from, progress);
+  const progress = glide ? Math.max(0, now - glide.start) / params.handSwitch.glideMs : 1;
+  if (lit) placeHand(handFlames, activeLandmarks, params.handSwitch.arc, glide?.from, progress);
   else park(handFlames);
-  placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS);
-  placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS);
-  placeMouth(mouthFlames, landmarks.face);
+  placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS, params.eyes);
+  placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS, params.eyes);
+  placeMouth(mouthFlames, landmarks.face, params.mouth);
 
   stepper.advance(dt, () => {
     for (const f of allFlames) f.step();
