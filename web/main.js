@@ -10,6 +10,8 @@ import {
   makeFlames,
   particleColor,
   placeHand,
+  GLIDE_MS,
+  PARK,
   placeIris,
   placeMouth,
 } from './flame.js';
@@ -107,6 +109,7 @@ let lastTimestamp = 0;
 let generation = 0;
 let landmarks = { face: null, leftHand: null, rightHand: null };
 let runLabel = '';
+let glide = null;
 
 const VERT = `#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -378,7 +381,10 @@ function frame(now) {
     for (const channel of channels) sendFrame(channel, now, held);
   }
 
-  placeHand(handFlames, handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand);
+  const activeLandmarks = handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand;
+  // now is the frame's start, which can precede the switch
+  const progress = glide ? Math.max(0, now - glide.start) / GLIDE_MS : 1;
+  placeHand(handFlames, activeLandmarks, glide?.from, progress);
   placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS);
   placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS);
   placeMouth(mouthFlames, landmarks.face);
@@ -455,7 +461,12 @@ function onWorkerMessage(channel, msg) {
   channel.fps = channel.lastNow ? 1000 / (now - channel.lastNow) : 0;
   channel.lastNow = now;
   // Runs between renders, so a hand toggle applies on the next render, as in soul_flame.py
-  if (channel.parts.includes('leftHand')) handSwitch.update(found.leftHand, found.rightHand, now / 1000);
+  if (channel.parts.includes('leftHand')) {
+    const before = handSwitch.activeHand;
+    const after = handSwitch.update(found.leftHand, found.rightHand, now / 1000);
+    // Parked flames have no visible position to glide from
+    if (after !== before) glide = handFlames[0].x === PARK.x ? null : { from: handFlames.map(({ x, y }) => ({ x, y })), start: now };
+  }
   if (msg.error) setStatus(`Detection failed: ${msg.error}`, true);
 }
 
@@ -490,6 +501,7 @@ syncInput.addEventListener('change', () => {
 });
 
 function detachVideo() {
+  glide = null;
   hasShown = false;
   Object.assign(staged, { face: null, leftHand: null, rightHand: null });
   generation++;

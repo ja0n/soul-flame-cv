@@ -276,3 +276,22 @@ test('hand switch: the flame stays put until both hands have been seen', () => {
   for (const now of [0, 1, 2]) assert.equal(sw.update(null, null, now), 'left');
   for (const now of [3, 4, 5]) assert.equal(sw.update(hand, null, now), 'left');
 });
+
+test('hand switch: flames glide to the new hand, waiting while it is hidden', () => {
+  const flames = makeFlames(21, 1, 1, 4);
+  const from = flames.map(() => ({ x: 100, y: 100 }));
+  const hand = lms(Array.from({ length: 21 }, () => [0.625, 1 / 6]));
+  const at = (x, y) => flames.every((f) => f.x === x && f.y === y);
+  placeHand(flames, hand, from, 0);
+  assert.ok(at(100, 100));
+  placeHand(flames, hand, from, 0.25);
+  assert.ok(flames[0].x > 300, 'leaves fast');
+  placeHand(flames, hand, from, 1 - Math.cbrt(0.5));
+  assert.ok(Math.hypot(flames[0].x - 300, flames[0].y) < 1e-6, 'peaks a quarter of the distance above the line');
+  placeHand(flames, hand, from, 1);
+  assert.ok(at(500, 100));
+  placeHand(flames, null, from, 0.5);
+  assert.ok(at(100, 100));
+  placeHand(flames, null, from, 1);
+  assert.ok(at(-500, -500));
+});

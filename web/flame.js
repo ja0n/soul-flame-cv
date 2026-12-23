@@ -7,6 +7,9 @@ export const HEIGHT = 600;
 export const FLAME_START = { x: 375, y: 325 };
 // FlameParticle.max_radius only governs the first spawn; respawns use the Flame's maxRadius
 export const INITIAL_MAX_RADIUS = 4;
+export const GLIDE_MS = 450;
+// Peak height as a fraction of the distance travelled
+const GLIDE_ARC = 0.25;
 export const PARK = { x: -500, y: -500 };
 
 export const LEFT_IRIS_LANDMARKS = [474, 475, 476, 477];
@@ -192,13 +195,19 @@ export function park(flames) {
   }
 }
 
-export function placeHand(flames, landmarks) {
+// from is where the flames were at a hand switch, t the progress from there
+export function placeHand(flames, landmarks, from = null, t = 1) {
   park(flames);
-  if (!landmarks) return;
-  const n = Math.min(flames.length, landmarks.length);
-  for (let i = 0; i < n; i++) {
-    flames[i].x = landmarks[i].x * WIDTH;
-    flames[i].y = landmarks[i].y * HEIGHT;
+  const gliding = from && t < 1;
+  // Hands often hide each other while switching, so wait at the old one
+  if (!landmarks && !gliding) return;
+  for (let i = 0; i < flames.length; i++) {
+    const to = landmarks ? { x: landmarks[i].x * WIDTH, y: landmarks[i].y * HEIGHT } : from[i];
+    const a = gliding ? from[i] : to;
+    const k = gliding ? 1 - (1 - t) ** 3 : 1;
+    const lift = gliding ? Math.sin(Math.PI * k) * GLIDE_ARC * Math.hypot(to.x - a.x, to.y - a.y) : 0;
+    flames[i].x = a.x + (to.x - a.x) * k;
+    flames[i].y = a.y + (to.y - a.y) * k - lift;
   }
 }
 
