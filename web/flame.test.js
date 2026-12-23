@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assignSides,
   FLAME_START,
   LEFT_IRIS_LANDMARKS,
   MOUTH_LANDMARKS,
@@ -257,6 +258,16 @@ test('gaussian kernel: 21 taps, symmetric, normalised', () => {
   }
   assert.ok(Math.abs(sum - 1) < 1e-6);
   assert.equal(k[10], Math.max(...k));
+});
+
+test('hand sides follow position, falling back to the label without a face', () => {
+  const at = (x) => [{ x, y: 0.5 }];
+  const nose = [null, { x: 0.5, y: 0.5 }];
+  const [a, b] = [at(0.8), at(0.2)];
+  assert.deepEqual(assignSides({ leftHand: b, rightHand: a }, nose), { leftHand: a, rightHand: b });
+  assert.deepEqual(assignSides({ leftHand: null, rightHand: a }, nose), { leftHand: a, rightHand: null });
+  assert.deepEqual(assignSides({ leftHand: b, rightHand: null }, nose), { leftHand: null, rightHand: b });
+  assert.deepEqual(assignSides({ leftHand: null, rightHand: a }, null), { leftHand: null, rightHand: a });
 });
 
 test('hand switch: the flame stays put until both hands have been seen', () => {

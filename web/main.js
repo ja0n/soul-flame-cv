@@ -4,6 +4,7 @@ import {
   RIGHT_IRIS_LANDMARKS,
   WIDTH,
   FixedStep,
+  assignSides,
   HandSwitch,
   gaussianKernel,
   makeFlames,
@@ -13,9 +14,6 @@ import {
   placeMouth,
 } from './flame.js';
 
-const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
-const MODEL =
-  'https://storage.googleapis.com/mediapipe-models/holistic_landmarker/holistic_landmarker/float16/latest/holistic_landmarker.task';
 const KSIZE = 21;
 const SIGMA = 3.5; // What cv2.GaussianBlur derives for ksize 21 with sigma 0
 
@@ -77,15 +75,28 @@ const allFlames = [...handFlames, ...leftIrisFlames, ...rightIrisFlames, ...mout
 const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
 
+const holisticInput = document.getElementById('holistic');
+
+function makeChannels(holistic) {
+  const specs = holistic
+    ? [['holistic', ['face', 'leftHand', 'rightHand']]]
+    : [['face', ['face']], ['hand', ['leftHand', 'rightHand']]];
+  return specs.map(([kind, parts]) => ({ kind, parts, worker: null, ready: false, inFlight: false, delegate: null, fps: 0, lastNow: 0 }));
+}
+
+// Browsers restore form state on reload, so the checkbox is read rather than assumed off
+let channels = makeChannels(holisticInput.checked);
+
 let renderer = null;
-let landmarker = null;
 let contours = null;
-let landmarkerPromise = null;
 let objectUrl = null;
 let running = false;
 let lastVideoTime = -1;
 let lastFrameNow = 0;
 let lastTimestamp = 0;
+let generation = 0;
+let landmarks = { face: null, leftHand: null, rightHand: null };
+let runLabel = '';
 
 const VERT = `#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -311,11 +322,27 @@ function drawOverlay(face, fps) {
   ctx.font = '22px sans-serif';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = 'rgb(0,255,0)';
-  ctx.fillText(`${Math.trunc(fps)} FPS`, 10, 70);
+  const rates = channels.map((c) => ` / ${c.kind} ${Math.trunc(c.fps)}`).join('');
+  ctx.fillText(`${Math.trunc(fps)} FPS${rates}`, 10, 70);
   for (const f of leftIrisFlames) drawFlame(f);
   for (const f of rightIrisFlames) drawFlame(f);
   for (const f of mouthFlames) drawFlame(f);
   for (const f of handFlames) drawFlame(f);
+}
+
+function sendFrame(channel, now) {
+  channel.inFlight = true;
+  const target = channel.worker;
+  const timestamp = Math.max(Math.floor(now), lastTimestamp + 1); // MediaPipe requires increasing timestamps
+  lastTimestamp = timestamp;
+  const frameGeneration = generation;
+  createImageBitmap(video).then(
+    (bitmap) => target.postMessage({ type: 'frame', bitmap, timestamp, generation: frameGeneration }, [bitmap]),
+    (e) => {
+      channel.inFlight = false;
+      setStatus(`Frame capture failed: ${e.message}`, true);
+    },
+  );
 }
 
 function frame(now) {
@@ -327,70 +354,114 @@ function frame(now) {
   const dt = lastFrameNow ? (now - lastFrameNow) / 1000 : 0;
   lastFrameNow = now;
 
-  let result = null;
-  if (landmarker) {
-    lastTimestamp = Math.max(Math.floor(now), lastTimestamp + 1); // MediaPipe requires increasing timestamps
-    try {
-      result = landmarker.detectForVideo(video, lastTimestamp);
-    } catch (e) {
-      setStatus(`Detection failed: ${e.message}`, true);
-    }
+  for (const channel of channels) {
+    if (channel.ready && !channel.inFlight) sendFrame(channel, now);
   }
-  const face = result?.faceLandmarks?.[0] ?? null;
-  const leftHand = result?.leftHandLandmarks?.[0] ?? null;
-  const rightHand = result?.rightHandLandmarks?.[0] ?? null;
 
-  // Place before updating, so a hand toggle applies on the next frame, as in soul_flame.py
-  placeHand(handFlames, handSwitch.activeHand === 'left' ? leftHand : rightHand);
-  placeIris(leftIrisFlames, face, LEFT_IRIS_LANDMARKS);
-  placeIris(rightIrisFlames, face, RIGHT_IRIS_LANDMARKS);
-  placeMouth(mouthFlames, face);
+  placeHand(handFlames, handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand);
+  placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS);
+  placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS);
+  placeMouth(mouthFlames, landmarks.face);
 
   stepper.advance(dt, () => {
     for (const f of allFlames) f.step();
   });
-  drawOverlay(face, dt > 0 ? 1 / dt : 0);
-  handSwitch.update(leftHand, rightHand, now / 1000);
+  drawOverlay(landmarks.face, dt > 0 ? 1 / dt : 0);
 
   renderer.render(video, overlay);
 }
 
+function reportStatus() {
+  if (!running) return;
+  const loading = channels.filter((c) => !c.ready).map((c) => c.kind);
+  const detail = loading.length
+    ? `loading ${loading.join(' and ')} model${loading.length > 1 ? 's' : ''}`
+    : `detection on the ${channels.map((c) => `${c.kind} ${c.delegate}`).join(' / ')} delegates`;
+  setStatus(`Running: ${runLabel}, ${detail}`);
+}
+
 function startLoop(label) {
+  runLabel = label;
   if (!running) {
     running = true;
     lastFrameNow = 0;
     lastVideoTime = -1;
     requestAnimationFrame(frame);
   }
-  setStatus(`Running: ${label}`);
+  reportStatus();
 }
 
-async function ensureLandmarker() {
-  if (landmarker) return;
-  if (!landmarkerPromise) {
-    landmarkerPromise = (async () => {
-      setStatus('Loading MediaPipe tasks-vision from the CDN…');
-      const { HolisticLandmarker, FilesetResolver } = await import(`${CDN}/vision_bundle.mjs`);
-      const fileset = await FilesetResolver.forVisionTasks(`${CDN}/wasm`);
-      const options = (delegate) => ({ baseOptions: { modelAssetPath: MODEL, delegate }, runningMode: 'VIDEO' });
-      let created;
-      try {
-        created = await HolisticLandmarker.createFromOptions(fileset, options('GPU'));
-      } catch (e) {
-        setStatus(`GPU delegate failed (${e.message}); retrying on the CPU delegate…`);
-        created = await HolisticLandmarker.createFromOptions(fileset, options('CPU'));
-      }
-      contours = HolisticLandmarker.FACE_LANDMARKS_CONTOURS;
-      return created;
-    })().catch((e) => {
-      landmarkerPromise = null;
-      throw e;
-    });
+function resetWorkers() {
+  // One failed worker leaves face or hands uncovered, so all start over
+  for (const channel of channels) {
+    if (channel.worker) channel.worker.terminate();
+    channel.worker = null;
+    channel.ready = false;
+    channel.inFlight = false;
+    channel.delegate = null;
+    channel.fps = 0;
+    channel.lastNow = 0;
   }
-  landmarker = await landmarkerPromise;
+  contours = null;
 }
+
+function onWorkerMessage(channel, msg) {
+  if (msg.type === 'ready') {
+    channel.ready = true;
+    channel.delegate = msg.delegate;
+    if (msg.contours) contours = msg.contours;
+    reportStatus();
+    return;
+  }
+  if (msg.type === 'error') {
+    resetWorkers();
+    setStatus(`Detection init error (${channel.kind}): ${msg.message}`, true);
+    return;
+  }
+  if (msg.type !== 'result') return;
+  channel.inFlight = false;
+  // The frame came from a previous source
+  if (msg.generation !== generation) return;
+  const found = channel.kind === 'hand' ? assignSides(msg, landmarks.face) : msg;
+  for (const part of channel.parts) landmarks[part] = found[part];
+  const now = performance.now();
+  channel.fps = channel.lastNow ? 1000 / (now - channel.lastNow) : 0;
+  channel.lastNow = now;
+  // Runs between renders, so a hand toggle applies on the next render, as in soul_flame.py
+  if (channel.parts.includes('leftHand')) handSwitch.update(found.leftHand, found.rightHand, now / 1000);
+  if (msg.error) setStatus(`Detection failed: ${msg.error}`, true);
+}
+
+function ensureWorkers() {
+  for (const channel of channels) {
+    if (channel.worker) continue;
+    const worker = new Worker(`./detect.worker.js?kind=${channel.kind}`, { type: 'module' });
+    worker.onmessage = (e) => onWorkerMessage(channel, e.data);
+    worker.onerror = (e) => {
+      resetWorkers();
+      setStatus(`Detection worker error (${channel.kind}): ${e.message || 'failed to load'}`, true);
+    };
+    channel.worker = worker;
+  }
+}
+
+holisticInput.addEventListener('change', () => {
+  resetWorkers();
+  channels = makeChannels(holisticInput.checked);
+  generation++;
+  landmarks = { face: null, leftHand: null, rightHand: null };
+  if (!running) return;
+  ensureWorkers();
+  reportStatus();
+});
 
 function detachVideo() {
+  generation++;
+  landmarks = { face: null, leftHand: null, rightHand: null };
+  for (const channel of channels) {
+    channel.fps = 0;
+    channel.lastNow = 0;
+  }
   if (video.srcObject) {
     for (const t of video.srcObject.getTracks()) t.stop();
     video.srcObject = null;
@@ -415,7 +486,7 @@ startBtn.addEventListener('click', async () => {
     video.loop = false;
     video.srcObject = stream;
     await video.play();
-    await ensureLandmarker();
+    ensureWorkers();
     startLoop('webcam, not mirrored');
   } catch (e) {
     setStatus(`Webcam error: ${e.message}`, true);
@@ -430,7 +501,7 @@ async function playVideo(src, name) {
     if (src instanceof Blob) src = objectUrl = URL.createObjectURL(src);
     video.src = src;
     await video.play();
-    await ensureLandmarker();
+    ensureWorkers();
     startLoop(`"${name}", looping`);
   } catch (e) {
     setStatus(`Video error: ${e.message}`, true);

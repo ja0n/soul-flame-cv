@@ -25,9 +25,12 @@ python soul_flame.py <video_file_path>
 ## Web version
 
 A browser port lives in `web/` (plain ES modules, no framework and no build step; the
-MediaPipe model and wasm are loaded from the CDN at runtime). Serve the folder, open
+MediaPipe models and wasm are loaded from the CDN at runtime). Serve the folder, open
 http://localhost:8000, then click "Start webcam", "Load sample video" or pick a local video (videos loop):
 
     python3 -m http.server -d web 8000
+
+Face and hand detection each run in a Web Worker. "Holistic model" swaps them for the slower single
+Holistic model.
 
 Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`

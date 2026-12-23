@@ -171,6 +171,20 @@ export class FixedStep {
   }
 }
 
+const NOSE_TIP = 1;
+
+// HandLandmarker's labels flip, so go by position: unmirrored, the left hand is on the image's right
+export function assignSides(hands, face) {
+  const found = [hands.leftHand, hands.rightHand].filter(Boolean);
+  if (found.length === 2) {
+    const [leftHand, rightHand] = found.sort((a, b) => b[0].x - a[0].x);
+    return { leftHand, rightHand };
+  }
+  if (found.length === 0 || !face) return hands;
+  const onLeft = found[0][0].x > face[NOSE_TIP].x;
+  return { leftHand: onLeft ? found[0] : null, rightHand: onLeft ? null : found[0] };
+}
+
 export function park(flames) {
   for (const f of flames) {
     f.x = PARK.x;
