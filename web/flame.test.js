@@ -159,7 +159,7 @@ test('hand switch: 0.10 boundary and medians kept while a hand is lost', () => {
 
   const onlyLeft = new HandSwitch();
   onlyLeft.update(a, null, 1.0);
-  assert.equal(onlyLeft.rightMedian, 0);
+  assert.equal(onlyLeft.rightMedian, null);
   assert.equal(onlyLeft.lastSwitch, null);
   onlyLeft.update(null, a, 1.1);
   assert.equal(onlyLeft.leftMedian, 0.5);
@@ -257,4 +257,11 @@ test('gaussian kernel: 21 taps, symmetric, normalised', () => {
   }
   assert.ok(Math.abs(sum - 1) < 1e-6);
   assert.equal(k[10], Math.max(...k));
+});
+
+test('hand switch: the flame stays put until both hands have been seen', () => {
+  const sw = new HandSwitch();
+  const hand = [{ x: 0.05, y: 0.05 }];
+  for (const now of [0, 1, 2]) assert.equal(sw.update(null, null, now), 'left');
+  for (const now of [3, 4, 5]) assert.equal(sw.update(hand, null, now), 'left');
 });

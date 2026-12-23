@@ -124,14 +124,17 @@ export class HandSwitch {
     this.activeHand = 'left';
     this.lastSwitch = null;
     this.lockSwitch = false;
-    this.leftMedian = 0;
-    this.rightMedian = 0;
+    this.leftMedian = null;
+    this.rightMedian = null;
   }
 
   // now is in seconds
   update(leftLandmarks, rightLandmarks, now) {
     if (leftLandmarks && leftLandmarks.length) this.leftMedian = landmarkMedian(leftLandmarks);
     if (rightLandmarks && rightLandmarks.length) this.rightMedian = landmarkMedian(rightLandmarks);
+
+    // Unlike soul_flame.py, whose initial zeros pass the flame before any hand appears
+    if (this.leftMedian === null || this.rightMedian === null) return this.activeHand;
 
     if (Math.abs(this.leftMedian - this.rightMedian) <= 0.1) {
       if (this.lastSwitch === null) this.lastSwitch = now;
