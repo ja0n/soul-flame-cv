@@ -24,6 +24,7 @@ const video = document.getElementById('video');
 const statusEl = document.getElementById('status');
 const startBtn = document.getElementById('start');
 const fileInput = document.getElementById('file');
+const sampleBtn = document.getElementById('sample');
 
 const overlay = document.createElement('canvas');
 overlay.width = WIDTH;
@@ -441,6 +442,10 @@ fileInput.addEventListener('change', () => {
   if (file && renderer) playVideo(file, file.name);
 });
 
+sampleBtn.addEventListener('click', () => {
+  if (renderer) playVideo('./sampleVideo.webm', 'sampleVideo.webm');
+});
+
 video.addEventListener('error', () => {
   if (video.error) setStatus(`Video error: ${video.error.message || video.error.code}`, true);
 });
@@ -451,6 +456,7 @@ if (!gl) {
   setStatus('WebGL2 is not available in this browser.', true);
   startBtn.disabled = true;
   fileInput.disabled = true;
+  sampleBtn.disabled = true;
 } else {
   try {
     renderer = createRenderer(gl);
@@ -458,5 +464,6 @@ if (!gl) {
     setStatus(`Renderer error: ${e.message}`, true);
     startBtn.disabled = true;
     fileInput.disabled = true;
+    sampleBtn.disabled = true;
   }
 }

@@ -26,7 +26,7 @@ python soul_flame.py <video_file_path>
 
 A browser port lives in `web/` (plain ES modules, no framework and no build step; the
 MediaPipe model and wasm are loaded from the CDN at runtime). Serve the folder, open
-http://localhost:8000, then click "Start webcam" or pick a local video (it loops):
+http://localhost:8000, then click "Start webcam", "Load sample video" or pick a local video (videos loop):
 
     python3 -m http.server -d web 8000
 
