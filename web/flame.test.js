@@ -371,14 +371,14 @@ test('params: saved values are merged only when valid', () => {
   assert.deepEqual(mergeParams('junk'), DEFAULTS);
   const merged = mergeParams({
     hands: { sizeMax: 20, rise: '9', count: null, unknown: 1 },
-    view: { mirror: true, sync: 'no' },
+    view: { mirror: false, sync: 'no' },
     colours: 3,
     gone: { a: 1 },
   });
   assert.deepEqual(merged, {
     ...DEFAULTS,
     hands: { ...hands, sizeMax: 20 },
-    view: { ...DEFAULTS.view, mirror: true },
+    view: { ...DEFAULTS.view, mirror: false },
   });
   merged.eyes.sizeMin = 99;
   assert.notEqual(DEFAULTS.eyes.sizeMin, 99);

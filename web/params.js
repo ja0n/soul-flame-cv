@@ -25,7 +25,7 @@ export const DEFAULTS = {
   handSwitch: { glideMs: 450, arc: 0.25, snapSwitches: false },
   // Distances are in palm lengths, to work at any distance from the camera
   snap: { touch: 0.3, apart: 0.5, curl: 0.2, holdMs: 80, windowMs: 200, cooldownMs: 500 },
-  view: { mirror: false, sync: true, holistic: false },
+  view: { mirror: true, sync: false, holistic: false },
 };
 
 // Saved values can be outdated or corrupt, so only known keys of the right type are kept
