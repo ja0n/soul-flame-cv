@@ -23,7 +23,7 @@ export const DEFAULTS = {
   hands: { ...FLAME, sizeMax: 12, count: 75, maxRadius: 4 },
   colours: { large: '#4164e8', medium: '#6dc5e8', small: '#32325c' },
   // arc is the peak height as a fraction of the distance travelled
-  handSwitch: { glideMs: 450, arc: 0.25, snapSwitches: false },
+  handSwitch: { glideMs: 450, arc: 0.25, snapSwitches: true },
   // Distances are in palm lengths, to work at any distance from the camera
   snap: { touch: 0.3, apart: 0.5, curl: 0.2, holdMs: 80, windowMs: 200, cooldownMs: 500 },
   depth: { hide: true, softPx: 10, headSize: 1, showHead: false },

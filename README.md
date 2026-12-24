@@ -30,8 +30,10 @@ http://localhost:8000, then click "Start webcam", "Load sample video" or pick a 
 
     python3 -m http.server -d web 8000
 
-Face and hand detection each run in a Web Worker. Snap your fingers to light the flame on that hand, or
-put it out if that hand already has it.
+Face and hand detection each run in a Web Worker.
+
+Snap your fingers to pass the flame to the other hand. With "snap passes the flame" off, a snap lights the
+flame on that hand, or puts it out if that hand already has it.
 
 The panel on the right tunes the effect while it runs: particle size, speed, variation, lifetime, count and
 opacity for eyes, mouth and hands, plus colours, the glide between hands and snap detection. Its View folder
