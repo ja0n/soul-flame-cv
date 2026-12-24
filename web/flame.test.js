@@ -15,6 +15,7 @@ import {
   turnFace,
   flameAfterSnap,
   gaussianKernel,
+  handShape,
   headShape,
   landmarkMedian,
   makeFlames,
@@ -41,7 +42,7 @@ function mulberry32(seed) {
   };
 }
 
-const lms = (pts) => pts.map(([x, y]) => ({ x, y }));
+const lms = (pts) => pts.map(([x, y]) => ({ x, y, z: 0 }));
 const face = (n = 478) =>
   Array.from({ length: n }, (_, i) => ({ x: (i % 50) / 100, y: Math.floor(i / 50) / 100, z: 0 }));
 const isParked = (f) => f.x === -500 && f.y === -500;
@@ -289,20 +290,21 @@ test('hand switch: the flame stays put until both hands have been seen', () => {
 
 test('hand switch: flames glide to the new hand, waiting while it is hidden', () => {
   const flames = makeFlames(21, hands);
-  const from = flames.map(() => ({ x: 100, y: 100 }));
+  const from = flames.map(() => ({ x: 100, y: 100, z: 40 }));
   const hand = lms(Array.from({ length: 21 }, () => [0.625, 1 / 6]));
   const at = (x, y) => flames.every((f) => f.x === x && f.y === y);
-  placeHand(flames, hand, 0.25, from, 0);
+  placeHand(flames, hand, { arc: 0.25 }, from, 0);
   assert.ok(at(100, 100));
-  placeHand(flames, hand, 0.25, from, 0.25);
+  placeHand(flames, hand, { arc: 0.25 }, from, 0.25);
   assert.ok(flames[0].x > 300, 'leaves fast');
-  placeHand(flames, hand, 0.25, from, 1 - Math.cbrt(0.5));
+  placeHand(flames, hand, { arc: 0.25 }, from, 1 - Math.cbrt(0.5));
   assert.ok(Math.hypot(flames[0].x - 300, flames[0].y) < 1e-6, 'peaks a quarter of the distance above the line');
-  placeHand(flames, hand, 0.25, from, 1);
+  placeHand(flames, hand, { arc: 0.25 }, from, 1);
   assert.ok(at(500, 100));
-  placeHand(flames, null, 0.25, from, 0.5);
+  assert.equal(flames[0].z, 0, 'depth glides too');
+  placeHand(flames, null, { arc: 0.25 }, from, 0.5);
   assert.ok(at(100, 100));
-  placeHand(flames, null, 0.25, from, 1);
+  placeHand(flames, null, { arc: 0.25 }, from, 1);
   assert.ok(at(-500, -500));
 });
 
@@ -496,4 +498,22 @@ test('side view: the pose takes over when the face is lost and lets go when both
   assert.ok(shown > 60, 'eases back');
   assert.ok(tracker.update({ face: null, pose: null }, 1900));
   assert.equal(tracker.update({ face: null }, 2400), null);
+});
+
+test('hand depth: particles start all around the hand, in proportion to its size', () => {
+  // A palm of 120 px, tilted so half its length is depth
+  const hand = lms(Array.from({ length: 21 }, () => [0.5, 0.5]));
+  hand[9] = { x: 0.5 + 96 / 800, y: 0.5, z: 72 / 800 };
+  const flames = makeFlames(21, hands);
+  placeHand(flames, hand, { wrap: 0.5 });
+  const depths = Array.from({ length: 200 }, () => flames[9].spawn(1).z);
+  assert.ok(depths.every((z) => z >= 72 - 60 && z <= 72 + 60));
+  assert.ok(Math.min(...depths) < 72 - 40 && Math.max(...depths) > 72 + 40);
+  placeHand(flames, hand, { behind: 0.5 });
+  assert.equal(flames[9].spawn(1).z, 72 + 60);
+
+  assert.deepEqual(handShape(null), []);
+  const bones = handShape(hand, 2);
+  assert.equal(new Set(bones.flatMap(({ from, to }) => [from, to].map(String))).size, 2);
+  assert.ok(Math.abs(Math.max(...bones.map((b) => b.radius)) - 0.17 * 120 * 2) < 1e-9);
 });

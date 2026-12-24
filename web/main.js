@@ -11,6 +11,7 @@ import {
   SnapDetector,
   flameAfterSnap,
   gaussianKernel,
+  handShape,
   makeFlames,
   particleColor,
   particleSize,
@@ -180,14 +181,14 @@ vec4 toClip(vec3 p) {
 }
 `;
 
-const VS_HEAD = `#version 300 es
+const VS_SHAPE = `#version 300 es
 layout(location = 0) in vec3 a_pos;
 uniform vec3 u_center;
 uniform mat3 u_axes;
 ${TO_CLIP}
 void main() { gl_Position = toClip(u_center + u_axes * a_pos); }`;
 
-const FS_HEAD = `#version 300 es
+const FS_SHAPE = `#version 300 es
 precision highp float;
 void main() {}`;
 
@@ -195,7 +196,7 @@ const VS_PARTICLE = `#version 300 es
 layout(location = 0) in vec2 a_corner;
 layout(location = 1) in vec4 a_ball; // x, y, z, core radius
 layout(location = 2) in vec4 a_color; // rgb, halo radius
-layout(location = 3) in vec3 a_look; // core opacity, halo opacity, can be hidden
+layout(location = 3) in vec3 a_look; // core opacity, halo opacity, hidden by (0 nothing, 1 head, 2 hand)
 out vec2 v_offset;
 flat out vec2 v_radii;
 flat out vec4 v_color;
@@ -213,7 +214,8 @@ void main() {
 const FS_PARTICLE = `#version 300 es
 precision highp float;
 precision highp sampler2D;
-uniform sampler2D u_depth;
+uniform sampler2D u_head;
+uniform sampler2D u_hand;
 uniform float u_soft;
 in vec2 v_offset;
 flat in vec2 v_radii;
@@ -226,13 +228,16 @@ void main() {
   vec2 inside = clamp(v_radii - d + 0.5, 0.0, 1.0);
   // The bright core replaces the halo instead of blending, as pygame.draw.circle does
   float alpha = mix(v_look.y * inside.y, v_look.x, inside.x);
-  float depth = texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r;
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  float depth = 1.0;
+  if (v_look.z == 1.0) depth = texelFetch(u_head, at, 0).r;
+  if (v_look.z == 2.0) depth = texelFetch(u_hand, at, 0).r;
   float behind = v_color.w - (depth * 2.0 - 1.0) * Z_RANGE;
-  if (depth < 1.0) alpha *= 1.0 - v_look.z * smoothstep(0.0, u_soft, behind);
+  if (depth < 1.0) alpha *= 1.0 - smoothstep(0.0, u_soft, behind);
   o = vec4(v_color.rgb, alpha);
 }`;
 
-const FS_SHOW_HEAD = `${HEAD}
+const FS_SHOW_SHAPE = `${HEAD}
 uniform sampler2D u_src;
 void main() {
   float depth = texture(u_src, toTex(v_uv)).r;
@@ -259,6 +264,16 @@ function sphere(rows = 16, columns = 24) {
   return new Float32Array(points);
 }
 
+// Open tube of radius 1 along y, from 0 to 1
+function tube(sides = 12) {
+  const points = [];
+  for (let i = 0; i < sides; i++) {
+    const [[ax, az], [bx, bz]] = [i, i + 1].map((k) => [Math.cos((2 * Math.PI * k) / sides), Math.sin((2 * Math.PI * k) / sides)]);
+    points.push(ax, 0, az, bx, 0, bz, ax, 1, az, ax, 1, az, bx, 0, bz, bx, 1, bz);
+  }
+  return new Float32Array(points);
+}
+
 const rgb = (hex) => [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) || 0) / 255);
 
 let particleData = new Float32Array(0);
@@ -270,8 +285,8 @@ function packParticles(flames) {
   let i = 0;
   for (const { flameParticles, params: group } of flames) {
     const sizes = [0, 1, 2, 3, 4].map((r) => particleSize(r, group));
-    // Hand depths are not comparable with the face's
-    const hideable = params.depth.hide && group !== params.hands ? 1 : 0;
+    const isHand = group === params.hands;
+    const hiddenBy = isHand ? (params.depth.hideHand ? 2 : 0) : params.depth.hide ? 1 : 0;
     for (const p of flameParticles) {
       const size = sizes[p.r];
       particleData[i++] = p.x;
@@ -284,7 +299,7 @@ function packParticles(flames) {
       particleData[i++] = size * group.haloScale;
       particleData[i++] = group.coreOpacity;
       particleData[i++] = group.haloOpacity;
-      particleData[i++] = hideable;
+      particleData[i++] = hiddenBy;
     }
   }
   return count;
@@ -346,13 +361,19 @@ function createRenderer(gl) {
   const texB = makeTarget();
   const texC = makeTarget();
   const texScene = makeTarget();
-  const depthTex = makeTexture(gl.NEAREST);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, WIDTH, HEIGHT, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-  const depthFbo = gl.createFramebuffer();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, depthFbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
-  gl.drawBuffers([gl.NONE]);
-  gl.readBuffer(gl.NONE);
+  const makeDepthTarget = () => {
+    const tex = makeTexture(gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, WIDTH, HEIGHT, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    return { tex, fbo };
+  };
+  // Separate, as hand depths are not comparable with the face's
+  const headDepth = makeDepthTarget();
+  const handDepth = makeDepthTarget();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, WIDTH, HEIGHT);
 
@@ -362,9 +383,9 @@ function createRenderer(gl) {
   const pSketch = program(FS_SKETCH);
   const pComposite = program(FS_COMPOSITE);
   const pBoost = program(FS_BOOST);
-  const pHead = program(FS_HEAD, compile(gl.VERTEX_SHADER, VS_HEAD));
+  const pShape = program(FS_SHAPE, compile(gl.VERTEX_SHADER, VS_SHAPE));
   const pParticle = program(FS_PARTICLE, compile(gl.VERTEX_SHADER, VS_PARTICLE));
-  const pShowHead = program(FS_SHOW_HEAD);
+  const pShowShape = program(FS_SHOW_SHAPE);
 
   const makeMesh = (data) => {
     const mesh = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: data ? data.length / 3 : 0 };
@@ -375,7 +396,8 @@ function createRenderer(gl) {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     return mesh;
   };
-  const skull = makeMesh(sphere());
+  const ball = makeMesh(sphere());
+  const pipe = makeMesh(tube());
   const faceMesh = makeMesh(null);
 
   const particleVao = gl.createVertexArray();
@@ -419,32 +441,49 @@ function createRenderer(gl) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
 
-  const drawHead = (face) => {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, depthFbo);
+  const drawMesh = (mesh, center, axes) => {
+    gl.uniform3fv(pShape.u('u_center'), center);
+    gl.uniformMatrix3fv(pShape.u('u_axes'), false, axes.flat());
+    gl.bindVertexArray(mesh.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  };
+
+  const drawDepth = (target, drawShape) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    if (face) {
-      gl.useProgram(pHead.prog);
-      const { center, axes } = headShape(face, params.depth.headSize);
-      gl.uniform3fv(pHead.u('u_center'), center);
-      gl.uniformMatrix3fv(pHead.u('u_axes'), false, axes.flat());
-      gl.bindVertexArray(skull.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, skull.count);
-      if (tesselation) {
-        // Every three edges close a triangle, so their start points are its corners
-        const points = new Float32Array(tesselation.length * 3);
-        tesselation.forEach(({ start }, i) => {
-          points.set([face[start].x * WIDTH, face[start].y * HEIGHT, face[start].z * WIDTH], i * 3);
-        });
-        gl.uniform3f(pHead.u('u_center'), 0, 0, 0);
-        gl.uniformMatrix3fv(pHead.u('u_axes'), false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
-        gl.bindVertexArray(faceMesh.vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, faceMesh.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, points, gl.DYNAMIC_DRAW);
-        gl.drawArrays(gl.TRIANGLES, 0, tesselation.length);
-      }
-    }
+    gl.useProgram(pShape.prog);
+    drawShape();
     gl.disable(gl.DEPTH_TEST);
+  };
+
+  const drawHead = (face) => {
+    if (!face) return;
+    const { center, axes } = headShape(face, params.depth.headSize);
+    drawMesh(ball, center, axes);
+    if (!tesselation) return;
+    // Every three edges close a triangle, so their start points are its corners
+    const points = new Float32Array(tesselation.length * 3);
+    tesselation.forEach(({ start }, i) => {
+      points.set([face[start].x * WIDTH, face[start].y * HEIGHT, face[start].z * WIDTH], i * 3);
+    });
+    gl.bindBuffer(gl.ARRAY_BUFFER, faceMesh.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, points, gl.DYNAMIC_DRAW);
+    faceMesh.count = tesselation.length;
+    drawMesh(faceMesh, [0, 0, 0], [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  };
+
+  const drawHand = (hand) => {
+    for (const { from, to, radius } of handShape(hand, params.depth.handSize)) {
+      const [x, y, z] = to.map((v, i) => v - from[i]);
+      const flat = Math.hypot(x, y);
+      const long = Math.hypot(flat, z) || 1;
+      // A bone pointing at the camera has no flat part
+      const side = flat ? [y / flat, -x / flat, 0] : [1, 0, 0];
+      const front = [(side[1] * z) / long, (-side[0] * z) / long, (side[0] * y - side[1] * x) / long];
+      drawMesh(pipe, from, [side.map((v) => v * radius), [x, y, z], front.map((v) => v * radius)]);
+      for (const end of [from, to]) drawMesh(ball, end, [radius, 0, 0, 0, radius, 0, 0, 0, radius]);
+    }
   };
 
   const drawParticles = (flames) => {
@@ -452,8 +491,11 @@ function createRenderer(gl) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, texScene.fbo);
     gl.useProgram(pParticle.prog);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, depthTex);
-    gl.uniform1i(pParticle.u('u_depth'), 0);
+    gl.bindTexture(gl.TEXTURE_2D, headDepth.tex);
+    gl.uniform1i(pParticle.u('u_head'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, handDepth.tex);
+    gl.uniform1i(pParticle.u('u_hand'), 1);
     gl.uniform1f(pParticle.u('u_soft'), params.depth.softPx);
     gl.bindVertexArray(particleVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
@@ -464,7 +506,7 @@ function createRenderer(gl) {
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   return {
-    render(source, overlayCanvas, face, flames) {
+    render(source, overlayCanvas, face, hand, flames) {
       gl.bindVertexArray(vao);
       upload(videoTex, source);
       draw(texGray, pGray, videoTex);
@@ -480,12 +522,13 @@ function createRenderer(gl) {
       draw(texGray, pSketch, texC, texB);
       upload(overlayTex, overlayCanvas);
       draw(texScene, pComposite, texGray, overlayTex);
-      drawHead(params.depth.hide || params.depth.showHead ? face : null);
+      const { hide, showHead, hideHand, showHand } = params.depth;
+      drawDepth(headDepth, () => drawHead(hide || showHead ? face : null));
+      drawDepth(handDepth, () => drawHand(hideHand || showHand ? hand : null));
       gl.enable(gl.BLEND);
-      if (params.depth.showHead) {
-        gl.bindVertexArray(vao);
-        draw(texScene, pShowHead, depthTex);
-      }
+      gl.bindVertexArray(vao);
+      if (showHead) draw(texScene, pShowShape, headDepth);
+      if (showHand) draw(texScene, pShowShape, handDepth);
       drawParticles(flames);
       gl.disable(gl.BLEND);
       gl.bindVertexArray(vao);
@@ -567,7 +610,7 @@ function frame(now) {
   const activeLandmarks = handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand;
   // now is the frame's start, which can precede the switch
   const progress = glide ? Math.max(0, now - glide.start) / params.handSwitch.glideMs : 1;
-  if (lit) placeHand(handFlames, activeLandmarks, params.handSwitch.arc, glide?.from, progress);
+  if (lit) placeHand(handFlames, activeLandmarks, { ...params.hands, arc: params.handSwitch.arc }, glide?.from, progress);
   else park(handFlames);
   placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS, params.eyes);
   placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS, params.eyes);
@@ -578,7 +621,7 @@ function frame(now) {
   });
   drawOverlay(landmarks.face, dt > 0 ? 1 / dt : 0);
 
-  renderer.render(sync && hasShown ? shown : video, overlay, landmarks.face, allFlames);
+  renderer.render(sync && hasShown ? shown : video, overlay, landmarks.face, activeLandmarks, allFlames);
 }
 
 function reportStatus() {
@@ -621,7 +664,7 @@ function moveFlame(change) {
   change();
   if (handSwitch.activeHand === before) return;
   // Parked flames have no visible position to glide from
-  const from = handFlames[0].x === PARK.x ? null : handFlames.map(({ x, y }) => ({ x, y }));
+  const from = handFlames[0].x === PARK.x ? null : handFlames.map(({ x, y, z }) => ({ x, y, z }));
   glide = from && { from, start: performance.now() };
 }
 

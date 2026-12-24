@@ -61,7 +61,12 @@ export async function createPanel(params, onView) {
 
   folder('Eyes', 'eyes', [...FLAME_CONTROLS, ...FACE_CONTROLS]);
   folder('Mouth', 'mouth', [...FLAME_CONTROLS, ...FACE_CONTROLS, ['openPx', 'mouth open at (px)', 0, 150, 1]]);
-  folder('Hands', 'hands', FLAME_CONTROLS).open();
+  folder('Hands', 'hands', [
+    ...FLAME_CONTROLS,
+    ['variationZ', 'depth variation', 0, 5, 0.05],
+    ['wrap', 'wrap around hand', 0, 1.5, 0.05],
+    ['behind', 'shift behind hand', -1, 1, 0.05],
+  ]).open();
   folder('Colours (before blue boost)', 'colours', [
     ['large', 'large'],
     ['medium', 'medium'],
@@ -85,6 +90,9 @@ export async function createPanel(params, onView) {
     ['softPx', 'soft edge (px)', 1, 60, 1],
     ['headSize', 'head size', 0.5, 1.5, 0.01],
     ['showHead', 'show head shape'],
+    ['hideHand', 'hide behind hand'],
+    ['handSize', 'hand thickness', 0.5, 2, 0.01],
+    ['showHand', 'show hand shape'],
   ]);
   folder('View', 'view', [
     ['mirror', 'mirror image'],

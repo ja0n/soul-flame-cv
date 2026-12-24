@@ -20,13 +20,14 @@ export const DEFAULTS = {
   // distance keeps flames clear of the skin, in face widths
   eyes: { ...FLAME, jitter: 15, variationZ: 1, distance: 0.45 },
   mouth: { ...FLAME, jitter: 15, variationZ: 1, distance: 0.55, openPx: 36 },
-  hands: { ...FLAME, sizeMax: 12, count: 75, maxRadius: 4 },
+  // Particles start up to wrap around a point behind the hand, in palm lengths
+  hands: { ...FLAME, sizeMax: 12, count: 75, maxRadius: 4, variationZ: 1, wrap: 0.35, behind: 0.25 },
   colours: { large: '#4164e8', medium: '#6dc5e8', small: '#32325c' },
   // arc is the peak height as a fraction of the distance travelled
   handSwitch: { glideMs: 450, arc: 0.25, snapSwitches: true },
   // Distances are in palm lengths, to work at any distance from the camera
   snap: { touch: 0.3, apart: 0.5, curl: 0.2, holdMs: 80, windowMs: 200, cooldownMs: 500 },
-  depth: { hide: true, softPx: 10, headSize: 1, showHead: false },
+  depth: { hide: true, softPx: 10, headSize: 1, showHead: false, hideHand: true, handSize: 1, showHand: false },
   view: { mirror: true, sync: false, holistic: false },
 };
 

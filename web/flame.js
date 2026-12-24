@@ -78,6 +78,7 @@ export class Flame {
     this.x = x;
     this.y = y;
     this.z = 0;
+    this.spreadZ = 0;
     this.params = params;
     this.rng = rng;
     this.flameParticles = Array.from({ length: params.count }, () => this.spawn(INITIAL_MAX_RADIUS));
@@ -86,7 +87,9 @@ export class Flame {
   spawn(maxRadius) {
     const { rng, params } = this;
     const x = this.x + randInt(rng, -params.spawnWidth, params.spawnWidth);
-    return new FlameParticle(x, this.y, randInt(rng, 1, maxRadius), params, rng, this.z);
+    const r = randInt(rng, 1, maxRadius);
+    const z = this.spreadZ ? this.z + (rng() * 2 - 1) * this.spreadZ : this.z;
+    return new FlameParticle(x, this.y, r, params, rng, z);
   }
 
   step() {
@@ -236,22 +239,47 @@ export function park(flames) {
 }
 
 // from is where the flames were at a hand switch, t the progress from there
-export function placeHand(flames, landmarks, arc = 0, from = null, t = 1) {
+export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0 } = {}, from = null, t = 1) {
   park(flames);
   const gliding = from && t < 1;
   // Hands often hide each other while switching, so wait at the old one
   if (!landmarks && !gliding) return;
+  const palm = landmarks ? palmLength(landmarks) : 0;
+  const spreadZ = landmarks ? wrap * palm : flames[0].spreadZ;
   for (let i = 0; i < flames.length; i++) {
-    const to = landmarks ? { x: landmarks[i].x * WIDTH, y: landmarks[i].y * HEIGHT } : from[i];
+    const [x, y, z] = landmarks ? toPixels(landmarks[i]) : [];
+    const to = landmarks ? { x, y, z: z + behind * palm } : from[i];
     const a = gliding ? from[i] : to;
     const k = gliding ? 1 - (1 - t) ** 3 : 1;
     const lift = gliding ? Math.sin(Math.PI * k) * arc * Math.hypot(to.x - a.x, to.y - a.y) : 0;
     flames[i].x = a.x + (to.x - a.x) * k;
     flames[i].y = a.y + (to.y - a.y) * k - lift;
+    flames[i].z = a.z + (to.z - a.z) * k;
+    flames[i].spreadZ = spreadZ;
   }
 }
 
 const px = (v, size) => Math.trunc(v * size);
+
+// Bones as [from, to, thickness in palm lengths]
+const HAND_BONES = [
+  ...[[0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 2]].map((bone) => [...bone, 0.17]),
+  ...[[2, 3], [3, 4], [5, 6], [9, 10], [13, 14], [17, 18]].map((bone) => [...bone, 0.11]),
+  ...[[6, 7], [7, 8], [10, 11], [11, 12], [14, 15], [15, 16], [18, 19], [19, 20]].map((bone) => [...bone, 0.09]),
+];
+
+const palmLength = (hand) => length(minus(toPixels(hand[MIDDLE_KNUCKLE]), toPixels(hand[WRIST])));
+
+// Depths are relative to the wrist, so they only compare within one hand
+export function handShape(hand, size = 1) {
+  if (!hand) return [];
+  const palm = palmLength(hand);
+  return HAND_BONES.map(([a, b, thickness]) => ({
+    from: toPixels(hand[a]),
+    to: toPixels(hand[b]),
+    radius: thickness * palm * size,
+  }));
+}
 
 const FACE_SIDES = [234, 454];
 const FACE_TOP = 10;

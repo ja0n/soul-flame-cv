@@ -42,7 +42,8 @@ has the mirror image setting (on by default), the slower Holistic model, and "sy
 keeps effects from trailing behind at the cost of less smooth video. Values are saved in the browser. Press H
 to hide the panel.
 
-Eye and mouth particles have depth, so a turned head hides the ones behind it. "Show head shape" in the
-Depth folder draws the shape used for that. Hand particles always stay in front.
+Particles have depth: a turned head hides the eye and mouth flames behind it, and the hand's flames wrap
+around its fingers. "Show head shape" and "show hand shape" in the Depth folder draw the shapes used for that.
+Hand flames always stay in front of the face.
 
 Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`
