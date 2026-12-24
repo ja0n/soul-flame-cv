@@ -46,4 +46,8 @@ Particles have depth: a turned head hides the eye and mouth flames behind it, an
 around its fingers. Hands also pass in front of or behind the face, judged by how big each looks. "Show head
 and hands" in the Depth folder draws the shapes used for that.
 
+The burning hand glows from within. The Hand effect folder switches to a hand made of fire, burning edges or a
+clean cut, and "hand edge blur" in the Depth folder softens its outline. The flame takes longer to reach a hand
+that is further away.
+
 Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`

@@ -25,10 +25,13 @@ export const DEFAULTS = {
   colours: { large: '#4164e8', medium: '#6dc5e8', small: '#32325c' },
   // arc is the peak height as a fraction of the distance travelled
   handSwitch: { glideMs: 450, arc: 0.25, snapSwitches: true },
+  // style is lit, spirit, edges or clean
+  handEffect: { style: 'lit', strength: 0.8, speed: 1 },
   // Distances are in palm lengths, to work at any distance from the camera
   snap: { touch: 0.3, apart: 0.5, curl: 0.2, holdMs: 80, windowMs: 200, cooldownMs: 500 },
   // handBias, in face widths, favours the front, as a hand behind the head is rarely seen
-  depth: { hide: true, hideHand: true, softPx: 10, headSize: 1, handSize: 1, handBias: 0.5, showShapes: false },
+  // handBlur is in palm lengths, to keep distant fingers in shape
+  depth: { hide: true, hideHand: true, handBlur: 0.07, softPx: 10, headSize: 1, handSize: 1, handBias: 0.5, showShapes: false },
   view: { mirror: true, sync: false, holistic: false },
 };
 

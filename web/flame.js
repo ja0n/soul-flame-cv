@@ -238,6 +238,14 @@ export function park(flames) {
   }
 }
 
+const GLIDE_REFERENCE_PX = 300;
+
+// Short hops keep a minimum time, to stay visible
+export function glideDuration(from, landmarks, msPerReference) {
+  const total = from.reduce((sum, { x, y }, i) => sum + Math.hypot(landmarks[i].x * WIDTH - x, landmarks[i].y * HEIGHT - y), 0);
+  return msPerReference * Math.max(0.4, total / from.length / GLIDE_REFERENCE_PX);
+}
+
 // from is where the flames were at a hand switch, t the progress from there
 export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0, offset = 0 } = {}, from = null, t = 1) {
   park(flames);
@@ -261,25 +269,29 @@ export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0, of
 
 const px = (v, size) => Math.trunc(v * size);
 
+// The outer palm and the skin beside the thumb have no landmark
+const HEEL = 21;
+const WEB = 22;
+
 // Bones as [from, to, thickness in palm lengths]
 const HAND_BONES = [
-  ...[[0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 2]].map((bone) => [...bone, 0.17]),
-  // The web of skin between thumb and index finger
-  ...[[1, 5], [2, 5]].map((bone) => [...bone, 0.13]),
-  ...[[2, 3], [3, 4], [5, 6], [9, 10], [13, 14], [17, 18]].map((bone) => [...bone, 0.11]),
+  ...[[0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 2], [0, HEEL], [HEEL, 17]].map((bone) => [...bone, 0.17]),
+  ...[[1, 5], [2, 5], [1, 9], [1, WEB]].map((bone) => [...bone, 0.13]),
+  ...[[2, 3], [3, 4], [5, 9], [5, 6], [9, 10], [13, 14], [17, 18]].map((bone) => [...bone, 0.11]),
   ...[[6, 7], [7, 8], [10, 11], [11, 12], [14, 15], [15, 16], [18, 19], [19, 20]].map((bone) => [...bone, 0.09]),
 ];
 
-const palmLength = (hand) => length(minus(toPixels(hand[MIDDLE_KNUCKLE]), toPixels(hand[WRIST])));
+export const palmLength = (hand) => length(minus(toPixels(hand[MIDDLE_KNUCKLE]), toPixels(hand[WRIST])));
 
 // Hand depths are relative to the wrist, so offset moves them to the face's
 export function handShape(hand, size = 1, offset = 0) {
   if (!hand) return [];
   const palm = palmLength(hand);
-  const at = (i) => {
-    const [x, y, z] = toPixels(hand[i]);
-    return [x, y, z + offset];
-  };
+  const points = hand.map(toPixels);
+  const [wrist, ringKnuckle, pinkyKnuckle] = [0, 13, 17].map((i) => points[i]);
+  points[HEEL] = wrist.map((v, i) => v + 0.3 * (pinkyKnuckle[i] - v) + 0.65 * (pinkyKnuckle[i] - ringKnuckle[i]));
+  points[WEB] = points[2].map((v, i) => (v + points[5][i]) / 2);
+  const at = (i) => [points[i][0], points[i][1], points[i][2] + offset];
   return HAND_BONES.map(([a, b, thickness]) => ({
     from: at(a),
     to: at(b),

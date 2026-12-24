@@ -72,8 +72,13 @@ export async function createPanel(params, onView) {
     ['medium', 'medium'],
     ['small', 'small'],
   ]);
+  folder('Hand effect', 'handEffect', [
+    ['style', 'style', { 'Lit from within': 'lit', 'Spirit hand': 'spirit', 'Burning edges': 'edges', 'Clean cut': 'clean' }],
+    ['strength', 'strength', 0, 1, 0.01],
+    ['speed', 'flicker speed', 0, 4, 0.05],
+  ]);
   folder('Hand switch', 'handSwitch', [
-    ['glideMs', 'glide (ms)', 0, 2000, 10],
+    ['glideMs', 'glide (ms per 300 px)', 0, 2000, 10],
     ['arc', 'arc height', -1, 1, 0.05],
     ['snapSwitches', 'snap passes the flame'],
   ]);
@@ -88,7 +93,8 @@ export async function createPanel(params, onView) {
   folder('Depth', 'depth', [
     ['hide', 'hide behind head'],
     ['hideHand', 'hide behind hands'],
-    ['softPx', 'soft edge (px)', 1, 60, 1],
+    ['handBlur', 'hand edge blur', 0, 0.4, 0.01],
+    ['softPx', 'depth fade (px)', 1, 60, 1],
     ['headSize', 'head size', 0.5, 1.5, 0.01],
     ['handSize', 'hand thickness', 0.5, 2, 0.01],
     ['handBias', 'keep hands in front', -2, 3, 0.05],

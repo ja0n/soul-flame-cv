@@ -11,6 +11,7 @@ import {
   SnapDetector,
   flameAfterSnap,
   gaussianKernel,
+  glideDuration,
   HandDepth,
   handShape,
   makeFlames,
@@ -18,6 +19,7 @@ import {
   particleSize,
   placeHand,
   PARK,
+  palmLength,
   park,
   placeIris,
   placeMouth,
@@ -89,7 +91,10 @@ let landmarks = { face: null, leftHand: null, rightHand: null };
 let runLabel = '';
 let glide = null;
 let lit = true;
+let effectTime = 0;
 const handDepths = { left: new HandDepth(), right: new HandDepth() };
+// How strongly each hand burns, 0 to 1
+const heats = { left: 0, right: 0 };
 const snaps = { left: new SnapDetector(params.snap), right: new SnapDetector(params.snap) };
 
 const VERT = `#version 300 es
@@ -132,11 +137,10 @@ vec2 reflect101(vec2 t) {
 }
 void main() {
   vec2 uv = toTex(reflect101(v_uv));
-  float s = 0.0;
+  o = vec4(0.0);
   for (int i = 0; i < 21; i++) {
-    s += texture(u_src, uv + (float(i) - 10.0) * u_dir).r * u_kernel[i];
+    o += texture(u_src, uv + (float(i) - 10.0) * u_dir) * u_kernel[i];
   }
-  o = vec4(s, s, s, 1.0);
 }`;
 
 const FS_DIVIDE = `${HEAD}
@@ -175,10 +179,12 @@ void main() {
   o = vec4(c.rg, min(1.0, c.b * 1.7), 1.0);
 }`;
 
+const Z_RANGE = 4000;
+
 // Positions are in pixels, y down and z away from the camera
 const TO_CLIP = `
 const vec2 SIZE = vec2(${WIDTH}.0, ${HEIGHT}.0);
-const float Z_RANGE = 4000.0;
+const float Z_RANGE = ${Z_RANGE}.0;
 vec4 toClip(vec3 p) {
   return vec4(p.x / SIZE.x * 2.0 - 1.0, 1.0 - p.y / SIZE.y * 2.0, clamp(p.z / Z_RANGE, -1.0, 1.0), 1.0);
 }
@@ -191,9 +197,51 @@ uniform mat3 u_axes;
 ${TO_CLIP}
 void main() { gl_Position = toClip(u_center + u_axes * a_pos); }`;
 
+// Depth in rgb, which leaves alpha free
+const PACK = `
+vec3 pack(float depth) {
+  vec3 d = fract(min(depth, 0.999999) * vec3(1.0, 255.0, 65025.0));
+  return d - d.yzz * vec3(1.0 / 255.0, 1.0 / 255.0, 0.0);
+}
+float unpack(vec3 d) { return dot(d, vec3(1.0, 1.0 / 255.0, 1.0 / 65025.0)); }
+`;
+
 const FS_SHAPE = `#version 300 es
 precision highp float;
-void main() {}`;
+${PACK}
+uniform vec4 u_paint;
+uniform float u_kind; // 0 paints, else a KIND
+out vec4 o;
+void main() {
+  o = u_kind == 0.0 ? u_paint : vec4(pack(gl_FragCoord.z), u_kind);
+}`;
+const KIND = { head: 0.5, hand: 1 };
+
+const DISC = `
+const int TAPS = 16;
+vec2 onDisc(int i) {
+  float angle = float(i) * 2.399963;
+  return sqrt((float(i) + 0.5) / float(TAPS)) * vec2(cos(angle), sin(angle));
+}
+`;
+
+// Mean hand depth in rgb, coverage in alpha
+const FS_SOFTEN = `${HEAD}
+uniform highp sampler2D u_src;
+uniform float u_blur;
+${PACK}
+${DISC}
+void main() {
+  float depth = 0.0;
+  float found = 0.0;
+  for (int i = 0; i < TAPS; i++) {
+    vec4 shape = texture(u_src, toTex(v_uv) + u_blur * onDisc(i) / vec2(${WIDTH}.0, ${HEIGHT}.0));
+    if (shape.a < 0.75) continue;
+    depth += unpack(shape.rgb);
+    found += 1.0;
+  }
+  o = found == 0.0 ? vec4(0.0) : vec4(pack(depth / found), found / float(TAPS));
+}`;
 
 const VS_PARTICLE = `#version 300 es
 layout(location = 0) in vec2 a_corner;
@@ -217,22 +265,31 @@ void main() {
 const FS_PARTICLE = `#version 300 es
 precision highp float;
 precision highp sampler2D;
-uniform sampler2D u_depth;
+uniform sampler2D u_shapes;
+uniform sampler2D u_softHands;
 uniform float u_soft;
+uniform bool u_onlyHidden;
 in vec2 v_offset;
 flat in vec2 v_radii;
 flat in vec4 v_color; // rgb, z
 flat in vec2 v_look;
 out vec4 o;
 ${TO_CLIP}
+${PACK}
+float hiddenBy(vec4 shape) {
+  return smoothstep(0.0, u_soft, v_color.w - (unpack(shape.rgb) * 2.0 - 1.0) * Z_RANGE);
+}
 void main() {
   float d = length(v_offset);
   vec2 inside = clamp(v_radii - d + 0.5, 0.0, 1.0);
   // The bright core replaces the halo instead of blending, as pygame.draw.circle does
   float alpha = mix(v_look.y * inside.y, v_look.x, inside.x);
-  float depth = texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r;
-  float behind = v_color.w - (depth * 2.0 - 1.0) * Z_RANGE;
-  if (depth < 1.0) alpha *= 1.0 - smoothstep(0.0, u_soft, behind);
+  if (alpha == 0.0) discard;
+  vec4 shape = texelFetch(u_shapes, ivec2(gl_FragCoord.xy), 0);
+  float byHead = shape.a > 0.0 && shape.a < 0.75 ? hiddenBy(shape) : 0.0;
+  vec4 soft = texelFetch(u_softHands, ivec2(gl_FragCoord.xy), 0);
+  float hidden = max(byHead, soft.a * hiddenBy(soft));
+  alpha *= u_onlyHidden ? hidden : 1.0 - hidden;
   o = vec4(v_color.rgb, alpha);
 }`;
 
@@ -243,6 +300,93 @@ void main() {
   if (depth == 1.0) discard;
   float bands = fract((depth * 2.0 - 1.0) * 4000.0 / 20.0);
   o = vec4(1.0, 0.4 + 0.5 * bands, 0.1, 0.6);
+}`;
+
+const HAND_STYLES = ['lit', 'spirit', 'edges'];
+
+const FS_HAND = `${HEAD}
+uniform sampler2D u_src;
+uniform sampler2D u_map; // red is the hand, green its heat
+uniform sampler2D u_softMap;
+uniform sampler2D u_light; // Flames hidden by the hand
+uniform highp sampler2D u_depth;
+uniform float u_handZ;
+uniform float u_blur;
+uniform vec2 u_wrist;
+uniform float u_palm;
+uniform float u_time;
+uniform float u_strength;
+uniform int u_style;
+uniform vec3 u_large;
+uniform vec3 u_medium;
+uniform vec3 u_small;
+const vec2 SIZE = vec2(${WIDTH}.0, ${HEIGHT}.0);
+${DISC}
+float hash(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float fire(vec2 p) {
+  float sum = 0.0;
+  float size = 0.5;
+  for (int i = 0; i < 4; i++) {
+    sum += size * noise(p);
+    p = p * 2.03 + 17.0;
+    size *= 0.5;
+  }
+  return sum / 0.9375;
+}
+vec3 ramp(float t) {
+  vec3 c = mix(u_small, u_large, smoothstep(0.1, 0.45, t));
+  c = mix(c, u_medium, smoothstep(0.45, 0.7, t));
+  return mix(c, vec3(1.0), smoothstep(0.75, 1.0, t));
+}
+void main() {
+  vec2 uv = toTex(v_uv);
+  vec3 scene = texture(u_src, uv).rgb;
+  // In palm lengths from the wrist, so the pattern moves with the hand
+  vec2 p = (v_uv * SIZE - u_wrist) / u_palm;
+  vec2 rising = vec2(0.0, u_time);
+  float flicker = fire(p * 3.0 + rising * 1.6);
+  float hand = 0.0;
+  for (int i = 0; i < TAPS; i++) hand += texture(u_map, uv + u_blur * onDisc(i) / SIZE).r / float(TAPS);
+  vec4 soft = texture(u_softMap, uv);
+
+  // Drags the shape upwards into tongues
+  float sway = fire(p * vec2(4.0, 2.0) + rising * 1.2 + 9.0);
+  vec2 drag = vec2((flicker - 0.5) * 0.25, sway * sway * 0.75) * u_palm;
+  vec4 pulled = texture(u_softMap, toTex(v_uv + drag / SIZE));
+
+  vec4 at = u_style == 0 ? soft : pulled;
+  float heat = u_strength * at.g / max(at.r, 0.001);
+  // Tongues reach past the hand, but not over a head in front of it
+  if (texture(u_map, uv).r == 0.0 && texture(u_depth, uv).r < u_handZ) heat = 0.0;
+  // 1 at the outline and in thin fingers, 0 deep in the palm
+  float thin = 1.0 - smoothstep(0.4, 0.95, soft.r);
+
+  if (u_style == 0) {
+    vec4 light = texture(u_light, uv);
+    float glow = clamp(thin * (0.55 + 0.6 * flicker) + 0.25 * light.a, 0.0, 1.0);
+    vec3 tint = ramp(0.22 + 0.6 * glow);
+    float amount = hand * heat * (0.55 + 0.45 * light.a);
+    scene *= mix(vec3(1.0), tint, amount);
+  } else if (u_style == 1) {
+    float body = smoothstep(0.12, 0.4, pulled.r);
+    float t = 0.15 + 0.75 * flicker + 0.3 * (thin - 0.5);
+    scene = mix(scene, ramp(t) * mix(1.0, scene.r, 0.35), body * heat);
+  } else {
+    float outside = smoothstep(0.12, 0.35, pulled.r);
+    float inwards = 1.0 - smoothstep(0.42, 0.62, soft.r + 0.35 * (0.5 - flicker));
+    scene = mix(scene, ramp(0.25 + 0.55 * flicker + 0.2 * thin), outside * inwards * heat);
+  }
+  o = vec4(scene, 1.0);
 }`;
 
 const FLOATS_PER_PARTICLE = 10;
@@ -358,16 +502,19 @@ function createRenderer(gl) {
   const texC = makeTarget();
   const texScene = makeTarget();
   const makeDepthTarget = () => {
+    const { tex: packed, fbo } = makeTarget();
     const tex = makeTexture(gl.NEAREST);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, WIDTH, HEIGHT, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-    const fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
-    gl.drawBuffers([gl.NONE]);
-    gl.readBuffer(gl.NONE);
-    return { tex, fbo };
+    return { tex, packed, fbo };
   };
   const shapes = makeDepthTarget();
+  const handMap = makeTarget();
+  // Shares the depth, so parts of a hand behind the head stay out
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shapes.tex, 0);
+  const softMap = makeTarget();
+  const softHands = makeTarget();
+  const light = makeTarget();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, WIDTH, HEIGHT);
 
@@ -380,6 +527,8 @@ function createRenderer(gl) {
   const pShape = program(FS_SHAPE, compile(gl.VERTEX_SHADER, VS_SHAPE));
   const pParticle = program(FS_PARTICLE, compile(gl.VERTEX_SHADER, VS_PARTICLE));
   const pShowShape = program(FS_SHOW_SHAPE);
+  const pHand = program(FS_HAND);
+  const pSoften = program(FS_SOFTEN);
 
   const makeMesh = (data) => {
     const mesh = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: data ? data.length / 3 : 0 };
@@ -445,9 +594,11 @@ function createRenderer(gl) {
   const drawShapes = (face, hands) => {
     gl.bindFramebuffer(gl.FRAMEBUFFER, shapes.fbo);
     gl.enable(gl.DEPTH_TEST);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
     gl.useProgram(pShape.prog);
+    gl.uniform1f(pShape.u('u_kind'), KIND.head);
     if (params.depth.hide) drawHead(face);
+    gl.uniform1f(pShape.u('u_kind'), KIND.hand);
     if (params.depth.hideHand) hands.forEach(drawHand);
     gl.disable(gl.DEPTH_TEST);
   };
@@ -481,24 +632,100 @@ function createRenderer(gl) {
     }
   };
 
-  const drawParticles = (flames) => {
+  const handBlur = (hands) => {
+    const [first] = hands.filter(({ hand }) => hand).sort((a, b) => b.heat - a.heat);
+    return first ? params.depth.handBlur * palmLength(first.hand) : 0;
+  };
+
+  const blurInto = (target, source, step) => {
+    // Wide steps leave stripes, which a second, finer round removes
+    for (const size of [step, step / SIGMA]) {
+      blurDir(size / WIDTH, 0);
+      draw(texA, pBlur, size === step ? source : target);
+      blurDir(0, size / HEIGHT);
+      draw(target, pBlur, texA);
+    }
+  };
+
+  // Returns the target holding the scene, as a shader cannot read its own
+  const drawHandEffect = (hands, now) => {
+    const style = HAND_STYLES.indexOf(params.handEffect.style);
+    const burning = hands.filter(({ hand, heat }) => hand && heat > 0.01).sort((a, b) => b.heat - a.heat);
+    if (style < 0 || !params.depth.hideHand || !burning.length) return texScene;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, handMap.fbo);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    gl.useProgram(pShape.prog);
+    gl.uniform1f(pShape.u('u_kind'), 0);
+    for (const hand of burning) {
+      gl.uniform4f(pShape.u('u_paint'), 1, hand.heat, 0, 1);
+      drawHand(hand);
+    }
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.DEPTH_TEST);
+
+    const [{ hand, offset }] = burning;
+    const palm = palmLength(hand);
+    // Wide enough to tell a finger from the palm
+    const step = (0.12 * palm) / SIGMA;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, light.fbo);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    drawParticles(light, handFlames, true);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(vao);
+    blurInto(softMap, handMap, step);
+    blurInto(light, light, step);
+
+    const { strength } = params.handEffect;
+    gl.useProgram(pHand.prog);
+    [['u_map', handMap], ['u_softMap', softMap], ['u_light', light], ['u_depth', shapes]].forEach(([name, { tex }], i) => {
+      gl.activeTexture(gl.TEXTURE2 + i);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(pHand.u(name), 2 + i);
+    });
+    gl.uniform2f(pHand.u('u_wrist'), hand[0].x * WIDTH, hand[0].y * HEIGHT);
+    gl.uniform1f(pHand.u('u_palm'), palm);
+    gl.uniform1f(pHand.u('u_handZ'), (hand[0].z * WIDTH + offset) / Z_RANGE / 2 + 0.5);
+    gl.uniform1f(pHand.u('u_blur'), handBlur(hands));
+    gl.uniform1f(pHand.u('u_time'), now);
+    gl.uniform1f(pHand.u('u_strength'), strength);
+    gl.uniform1i(pHand.u('u_style'), style);
+    for (const name of ['large', 'medium', 'small']) gl.uniform3fv(pHand.u(`u_${name}`), rgb(params.colours[name]));
+    draw(texC, pHand, texScene);
+    for (const unit of [2, 3, 4, 5]) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    return texC;
+  };
+
+  const drawParticles = (target, flames, onlyHidden = false) => {
     const count = packParticles(flames);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, texScene.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     gl.useProgram(pParticle.prog);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, shapes.tex);
-    gl.uniform1i(pParticle.u('u_depth'), 0);
+    gl.bindTexture(gl.TEXTURE_2D, shapes.packed);
+    gl.uniform1i(pParticle.u('u_shapes'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, softHands.tex);
+    gl.uniform1i(pParticle.u('u_softHands'), 1);
     gl.uniform1f(pParticle.u('u_soft'), params.depth.softPx);
+    gl.uniform1i(pParticle.u('u_onlyHidden'), onlyHidden);
     gl.bindVertexArray(particleVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, particleData.subarray(0, count * FLOATS_PER_PARTICLE), gl.DYNAMIC_DRAW);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   };
 
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
   return {
-    render(source, overlayCanvas, face, hands, flames) {
+    render(source, overlayCanvas, face, hands, flames, now) {
       gl.bindVertexArray(vao);
       upload(videoTex, source);
       draw(texGray, pGray, videoTex);
@@ -515,13 +742,18 @@ function createRenderer(gl) {
       upload(overlayTex, overlayCanvas);
       draw(texScene, pComposite, texGray, overlayTex);
       drawShapes(face, hands);
+      gl.bindVertexArray(vao);
+      gl.useProgram(pSoften.prog);
+      gl.uniform1f(pSoften.u('u_blur'), handBlur(hands));
+      draw(softHands, pSoften, shapes.packed);
+      const scene = drawHandEffect(hands, now);
       gl.enable(gl.BLEND);
       gl.bindVertexArray(vao);
-      if (params.depth.showShapes) draw(texScene, pShowShape, shapes);
-      drawParticles(flames);
+      if (params.depth.showShapes) draw(scene, pShowShape, shapes);
+      drawParticles(scene, flames);
       gl.disable(gl.BLEND);
       gl.bindVertexArray(vao);
-      draw(null, pBoost, texScene);
+      draw(null, pBoost, scene);
     },
   };
 }
@@ -597,10 +829,15 @@ function frame(now) {
     for (const channel of wanted) sendFrame(channel, now, held);
   }
 
-  const hands = ['left', 'right'].map((side) => ({ hand: landmarks[`${side}Hand`], offset: handDepths[side].offset }));
+  const hands = ['left', 'right'].map((side) => ({ hand: landmarks[`${side}Hand`], offset: handDepths[side].offset, side }));
   const active = hands[handSwitch.activeHand === 'left' ? 0 : 1];
+  // Only starts once the new hand is seen, as it can be hidden at the switch
+  if (glide && glide.ms === undefined && active.hand && now - glide.start < params.handSwitch.glideMs) {
+    glide.start = now;
+    glide.ms = glideDuration(glide.from, active.hand, params.handSwitch.glideMs);
+  }
   // now is the frame's start, which can precede the switch
-  const progress = glide ? Math.max(0, now - glide.start) / params.handSwitch.glideMs : 1;
+  const progress = glide ? Math.max(0, now - glide.start) / (glide.ms ?? params.handSwitch.glideMs) : 1;
   if (lit) placeHand(handFlames, active.hand, { ...params.hands, arc: params.handSwitch.arc, offset: active.offset }, glide?.from, progress);
   else park(handFlames);
   placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS, params.eyes);
@@ -610,9 +847,15 @@ function frame(now) {
   stepper.advance(dt, () => {
     for (const f of allFlames) f.step();
   });
+  for (const hand of hands) {
+    const target = lit && hand === active && !(progress < 0.5) ? 1 : 0;
+    heats[hand.side] += (target - heats[hand.side]) * (1 - Math.exp(-8 * dt));
+    hand.heat = heats[hand.side];
+  }
+  effectTime += dt * params.handEffect.speed;
   drawOverlay(landmarks.face, dt > 0 ? 1 / dt : 0);
 
-  renderer.render(sync && hasShown ? shown : video, overlay, landmarks.face, hands, allFlames);
+  renderer.render(sync && hasShown ? shown : video, overlay, landmarks.face, hands, allFlames, effectTime);
 }
 
 function reportStatus() {

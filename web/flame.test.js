@@ -15,6 +15,7 @@ import {
   turnFace,
   flameAfterSnap,
   gaussianKernel,
+  glideDuration,
   HandDepth,
   handShape,
   headShape,
@@ -552,9 +553,9 @@ test('hand against face: looking bigger means closer, whatever the tilt', () => 
   assert.equal(handShape(handOf(same), 1, 50)[0].from[2], 50);
 });
 
-test('hand shape: no gap in the web between thumb and index finger', () => {
+test('hand shape: covers the skin beside the thumb and the outer palm', () => {
   // In palm lengths
-  const joints = { 0: [0, 0], 1: [0.35, 0.2], 2: [0.65, 0.45], 5: [0.25, 0.95], 9: [0, 1] };
+  const joints = { 0: [0, 0], 1: [0.35, 0.2], 2: [0.65, 0.45], 5: [0.25, 0.95], 9: [0, 1], 13: [-0.2, 0.92], 17: [-0.4, 0.8] };
   const hand = lms(Array.from({ length: 21 }, (_, i) => (joints[i] ?? [0, 1]).map((v, k) => 0.5 + (v * 100) / [800, 600][k])));
   const at = (i) => [hand[i].x * 800, hand[i].y * 600];
   const covered = (p) =>
@@ -569,4 +570,14 @@ test('hand shape: no gap in the web between thumb and index finger', () => {
       assert.ok(covered(p), `gap at ${p}`);
     }
   }
+  const fromWrist = ([x, y]) => [400 + x * 100, 300 + y * 100];
+  assert.ok(covered(fromWrist([-0.38, 0.3])), 'outer palm');
+  assert.ok(!covered(fromWrist([-0.6, 0.3])), 'beside the hand');
+});
+
+test('hand switch: a longer way takes more time, a short hop still some', () => {
+  const from = Array.from({ length: 21 }, () => ({ x: 100, y: 300 }));
+  const took = (distance, ms = 450) => Math.round(glideDuration(from, lms(from.map(() => [(100 + distance) / 800, 0.5])), ms));
+  assert.deepEqual([0, 60, 300, 600].map((d) => took(d)), [180, 180, 450, 900]);
+  assert.equal(took(600, 100), 200);
 });
