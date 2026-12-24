@@ -6,7 +6,8 @@
   <style>
     body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #111; color: #ddd; }
     canvas#gl { display: block; width: 800px; height: 600px; background: #000; }
-    #gl.mirrored { transform: scaleX(-1); }
+    /* Browsers force transform off in fullscreen, but not scale */
+    #gl.mirrored { scale: -1 1; }
     .controls { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 12px 0 8px; }
     #status { min-height: 1.5em; }
     #status.error { color: #ff6b6b; }
@@ -21,6 +22,7 @@
     <button id="sample" type="button">Load sample video</button>
     <label for="file">Local video (loops)</label>
     <input id="file" type="file" accept="video/*">
+    <button id="fullscreen" type="button">Fullscreen</button>
   </div>
   <p id="status" role="status">Idle</p>
   <canvas id="gl" width="800" height="600"></canvas>

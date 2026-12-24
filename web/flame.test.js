@@ -28,6 +28,7 @@ import {
   placeHand,
   placeIris,
   placeMouth,
+  randomStray,
 } from './flame.js';
 import { DEFAULTS, mergeParams } from './params.js';
 
@@ -312,31 +313,32 @@ test('hand switch: flames glide to the new hand, waiting while it is hidden', ()
 
 // Fingertips are in palm lengths from the wrist
 function handWith(thumb, middle) {
-  const at = ([x, y]) => ({ x: (400 + x * 120) / 800, y: (400 - y * 120) / 600 });
+  const at = ([x, y]) => ({ x: 0.5, y: 0.5, world: { x: x * 0.09, y: y * 0.09, z: 0 } });
   const hand = Array.from({ length: 21 }, () => at([0, 0]));
   hand[9] = at([0, 1]);
   hand[4] = at(thumb);
   hand[12] = at(middle);
   return hand;
 }
-const ready = handWith([0.4, 1.1], [0.3, 1.2]);
-const released = handWith([0.6, 1.2], [0.2, 0.5]);
+const ready = handWith([0.4, 1.1], [0.3, 1.5]);
+const released = handWith([0.6, 1.2], [0.2, 0.6]);
 const opened = handWith([0.9, 0.9], [0, 1.9]);
 
-function play(frames, detector = new SnapDetector(DEFAULTS.snap)) {
+function play(frames, detector = new SnapDetector(DEFAULTS.fingerSnap)) {
   return frames.filter(([now, hand]) => detector.update(hand, now)).map(([now]) => now);
 }
 
-test('snap: touching fingertips then a curled middle finger', () => {
-  assert.deepEqual(play([[0, ready], [40, ready], [80, ready], [120, released], [160, released]]), [120]);
-  assert.deepEqual(play([[0, ready], [90, ready], [130, null], [170, released]]), [170], 'survives a lost frame');
+test('snap: close fingertips then a curled middle finger', () => {
+  assert.deepEqual(play([[0, ready], [66, released], [132, released]]), [66], 'one frame of touch is enough');
+  assert.deepEqual(play([[0, ready], [66, null], [132, released]]), [132], 'survives a lost frame');
+  assert.deepEqual(play([[0, ready], [66, released], [250, ready], [400, released]]), [66, 400], 'two in a row');
 });
 
-test('snap: ignores an opened pinch, a brief touch, a slow release and a repeat', () => {
-  assert.deepEqual(play([[0, ready], [90, ready], [130, opened]]), []);
-  assert.deepEqual(play([[0, ready], [40, released]]), []);
-  assert.deepEqual(play([[0, ready], [90, ready], [400, released]]), []);
-  assert.deepEqual(play([[0, ready], [90, ready], [130, released], [170, ready], [260, ready], [300, released]]), [130]);
+test('snap: ignores an opened pinch, a slow release, a curl from an open hand and a repeat', () => {
+  assert.deepEqual(play([[0, ready], [66, opened]]), []);
+  assert.deepEqual(play([[0, ready], [400, released]]), []);
+  assert.deepEqual(play([[0, opened], [66, released]]), []);
+  assert.deepEqual(play([[0, ready], [66, released], [132, ready], [198, released]]), [66]);
 });
 
 test('snap action: lights, puts out, moves, or only switches', () => {
@@ -573,6 +575,22 @@ test('hand shape: covers the skin beside the thumb and the outer palm', () => {
   const fromWrist = ([x, y]) => [400 + x * 100, 300 + y * 100];
   assert.ok(covered(fromWrist([-0.38, 0.3])), 'outer palm');
   assert.ok(!covered(fromWrist([-0.6, 0.3])), 'beside the hand');
+});
+
+test('hand switch: flames scatter on the way but leave and land in place', () => {
+  const rng = mulberry32(1);
+  const from = Array.from({ length: 21 }, () => ({ x: 100, y: 300, z: 0, stray: randomStray(rng) }));
+  const hand = lms(from.map(() => [0.625, 0.5]));
+  const spread = (t, scatter) => {
+    const flames = makeFlames(21, hands);
+    placeHand(flames, hand, { scatter }, from, t);
+    const xs = flames.map((f) => f.x);
+    const ys = flames.map((f) => f.y);
+    return Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  };
+  assert.ok(spread(0.3, 0.5) > 40);
+  assert.ok(spread(0.3, 1) > spread(0.3, 0.5));
+  for (const [t, scatter] of [[0, 1], [0.3, 0], [1, 1]]) assert.ok(spread(t, scatter) < 1e-9);
 });
 
 test('hand switch: a longer way takes more time, a short hop still some', () => {

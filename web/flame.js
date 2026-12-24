@@ -154,39 +154,32 @@ const MIDDLE_TIP = 12;
 export class SnapDetector {
   constructor(params) {
     this.params = params;
-    this.touchSince = null;
-    this.lastTouch = null;
-    this.touchReach = 0;
+    this.recent = [];
     this.lastSnap = -Infinity;
   }
 
   // now is in milliseconds
   update(landmarks, now) {
-    const { touch, apart, curl, holdMs, windowMs, cooldownMs } = this.params;
-    if (this.lastTouch !== null && now - this.lastTouch > windowMs) this.touchSince = this.lastTouch = null;
+    const { touch, curl, windowMs, cooldownMs } = this.params;
+    this.recent = this.recent.filter((r) => now - r.now <= windowMs);
     // Motion blur can hide the hand mid-snap, so a gap does not cancel it
-    if (!landmarks) return false;
-    const dist = (a, b) =>
-      Math.hypot((landmarks[a].x - landmarks[b].x) * WIDTH, (landmarks[a].y - landmarks[b].y) * HEIGHT);
+    if (!landmarks?.[WRIST].world) return false;
+    // In 3D, as a hand pointing at the camera looks curled in the image
+    const dist = (a, b) => {
+      const [p, q] = [landmarks[a].world, landmarks[b].world];
+      return Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+    };
     const palm = dist(WRIST, MIDDLE_KNUCKLE) || 1;
     const gap = dist(THUMB_TIP, MIDDLE_TIP) / palm;
     const reach = dist(WRIST, MIDDLE_TIP) / palm;
-    if (gap < touch) {
-      this.touchSince ??= now;
-      this.lastTouch = now;
-      this.touchReach = reach;
-      return false;
-    }
     // Unlike opening a pinch, a snap drives the middle finger into the palm
     const snapped =
-      this.touchSince !== null &&
-      this.lastTouch - this.touchSince >= holdMs &&
-      now - this.lastSnap >= cooldownMs &&
-      gap > apart &&
-      this.touchReach - reach >= curl;
+      now - this.lastSnap >= cooldownMs && this.recent.some((r) => r.gap < touch && r.reach - reach >= curl);
     if (snapped) {
       this.lastSnap = now;
-      this.touchSince = this.lastTouch = null;
+      this.recent = [];
+    } else {
+      this.recent.push({ now, gap, reach });
     }
     return snapped;
   }
@@ -246,8 +239,15 @@ export function glideDuration(from, landmarks, msPerReference) {
   return msPerReference * Math.max(0.4, total / from.length / GLIDE_REFERENCE_PX);
 }
 
+// Drawn once per glide, as new values every frame would make the flames shake
+export const randomStray = (rng = Math.random) => {
+  const [lag, x, y, turnX, turnY] = Array.from({ length: 5 }, () => rng() * 2 - 1);
+  return { lag, x, y, turnX, turnY };
+};
+const NO_STRAY = { lag: 0, x: 0, y: 0, turnX: 0, turnY: 0 };
+
 // from is where the flames were at a hand switch, t the progress from there
-export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0, offset = 0 } = {}, from = null, t = 1) {
+export function placeHand(flames, landmarks, { arc = 0, scatter = 0, wrap = 0, behind = 0, offset = 0 } = {}, from = null, t = 1) {
   park(flames);
   const gliding = from && t < 1;
   // Hands often hide each other while switching, so wait at the old one
@@ -258,10 +258,15 @@ export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0, of
     const [x, y, z] = landmarks ? toPixels(landmarks[i]) : [];
     const to = landmarks ? { x, y, z: z + behind * palm + offset } : from[i];
     const a = gliding ? from[i] : to;
-    const k = gliding ? 1 - (1 - t) ** 3 : 1;
-    const lift = gliding ? Math.sin(Math.PI * k) * arc * Math.hypot(to.x - a.x, to.y - a.y) : 0;
-    flames[i].x = a.x + (to.x - a.x) * k;
-    flames[i].y = a.y + (to.y - a.y) * k - lift;
+    const stray = a.stray ?? NO_STRAY;
+    const k = gliding ? 1 - (1 - t ** (2 ** (stray.lag * scatter))) ** 3 : 1;
+    const distance = Math.hypot(to.x - a.x, to.y - a.y);
+    // Zero at both ends, so every flame leaves and lands in place
+    const bow = gliding ? Math.sin(Math.PI * k) * distance : 0;
+    const turn = gliding ? Math.sin(2 * Math.PI * k) * distance : 0;
+    const drift = 0.3 * scatter;
+    flames[i].x = a.x + (to.x - a.x) * k + drift * (stray.x * bow + stray.turnX * turn);
+    flames[i].y = a.y + (to.y - a.y) * k - arc * bow + drift * (stray.y * bow + stray.turnY * turn);
     flames[i].z = a.z + (to.z - a.z) * k;
     flames[i].spreadZ = spreadZ;
   }

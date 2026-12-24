@@ -23,6 +23,7 @@ import {
   park,
   placeIris,
   placeMouth,
+  randomStray,
 } from './flame.js';
 import { createPanel, loadParams } from './panel.js';
 
@@ -35,6 +36,7 @@ const statusEl = document.getElementById('status');
 const startBtn = document.getElementById('start');
 const fileInput = document.getElementById('file');
 const sampleBtn = document.getElementById('sample');
+const fullscreenBtn = document.getElementById('fullscreen');
 
 const overlay = document.createElement('canvas');
 overlay.width = WIDTH;
@@ -95,7 +97,7 @@ let effectTime = 0;
 const handDepths = { left: new HandDepth(), right: new HandDepth() };
 // How strongly each hand burns, 0 to 1
 const heats = { left: 0, right: 0 };
-const snaps = { left: new SnapDetector(params.snap), right: new SnapDetector(params.snap) };
+const snaps = { left: new SnapDetector(params.fingerSnap), right: new SnapDetector(params.fingerSnap) };
 
 const VERT = `#version 300 es
 layout(location = 0) in vec2 a_pos;
@@ -838,7 +840,7 @@ function frame(now) {
   }
   // now is the frame's start, which can precede the switch
   const progress = glide ? Math.max(0, now - glide.start) / (glide.ms ?? params.handSwitch.glideMs) : 1;
-  if (lit) placeHand(handFlames, active.hand, { ...params.hands, arc: params.handSwitch.arc, offset: active.offset }, glide?.from, progress);
+  if (lit) placeHand(handFlames, active.hand, { ...params.hands, arc: params.handSwitch.arc, scatter: params.handSwitch.scatter, offset: active.offset }, glide?.from, progress);
   else park(handFlames);
   placeIris(leftIrisFlames, landmarks.face, LEFT_IRIS_LANDMARKS, params.eyes);
   placeIris(rightIrisFlames, landmarks.face, RIGHT_IRIS_LANDMARKS, params.eyes);
@@ -898,7 +900,7 @@ function moveFlame(change) {
   change();
   if (handSwitch.activeHand === before) return;
   // Parked flames have no visible position to glide from
-  const from = handFlames[0].x === PARK.x ? null : handFlames.map(({ x, y, z }) => ({ x, y, z }));
+  const from = handFlames[0].x === PARK.x ? null : handFlames.map(({ x, y, z }) => ({ x, y, z, stray: randomStray() }));
   glide = from && { from, start: performance.now() };
 }
 
@@ -1051,6 +1053,15 @@ fileInput.addEventListener('change', () => {
 
 sampleBtn.addEventListener('click', () => {
   if (renderer) playVideo('./sampleVideo.webm', 'sampleVideo.webm');
+});
+
+fullscreenBtn.addEventListener('click', async () => {
+  try {
+    await glCanvas.requestFullscreen();
+    reportStatus();
+  } catch (e) {
+    setStatus(`Fullscreen error: ${e.message}`, true);
+  }
 });
 
 video.addEventListener('error', () => {

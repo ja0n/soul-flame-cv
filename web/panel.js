@@ -80,13 +80,12 @@ export async function createPanel(params, onView) {
   folder('Hand switch', 'handSwitch', [
     ['glideMs', 'glide (ms per 300 px)', 0, 2000, 10],
     ['arc', 'arc height', -1, 1, 0.05],
+    ['scatter', 'scatter', 0, 1, 0.05],
     ['snapSwitches', 'snap passes the flame'],
   ]);
-  folder('Snap detection (palm lengths)', 'snap', [
-    ['touch', 'touch below', 0.05, 1, 0.01],
-    ['apart', 'apart above', 0.1, 1.5, 0.01],
-    ['curl', 'finger curl', 0, 1, 0.01],
-    ['holdMs', 'hold (ms)', 0, 500, 10],
+  folder('Snap detection (palm lengths)', 'fingerSnap', [
+    ['touch', 'touch below', 0.05, 1.5, 0.01],
+    ['curl', 'finger curl', 0.1, 1.5, 0.01],
     ['windowMs', 'release within (ms)', 50, 1000, 10],
     ['cooldownMs', 'cooldown (ms)', 0, 2000, 50],
   ]);
