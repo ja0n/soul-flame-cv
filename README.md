@@ -36,6 +36,10 @@ put it out if that hand already has it.
 The panel on the right tunes the effect while it runs: particle size, speed, variation, lifetime, count and
 opacity for eyes, mouth and hands, plus colours, the glide between hands and snap detection. Its View folder
 has the mirror image setting (on by default), the slower Holistic model, and "sync picture to tracking", which
-keeps effects from trailing behind at the cost of less smooth video. Values are saved in the browser. Press H to hide the panel.
+keeps effects from trailing behind at the cost of less smooth video. Values are saved in the browser. Press H
+to hide the panel.
+
+Eye and mouth particles have depth, so a turned head hides the ones behind it. "Show head shape" in the
+Depth folder draws the shape used for that. Hand particles always stay in front.
 
 Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`

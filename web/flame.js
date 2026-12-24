@@ -42,10 +42,12 @@ export function landmarkMedian(landmarks) {
 }
 
 // r is the stage of life, burning down to 1, and sets speed and colour
+// z is in pixels like x, smaller is closer to the camera
 export class FlameParticle {
-  constructor(x, y, r, params, rng = Math.random) {
+  constructor(x, y, r, params, rng = Math.random, z = 0) {
     this.x = x;
     this.y = y;
+    this.z = z;
     this.r = r;
     this.originalR = r;
     this.params = params;
@@ -54,10 +56,11 @@ export class FlameParticle {
   }
 
   update() {
-    const { rise, variationX, variationY } = this.params;
+    const { rise, variationX, variationY, variationZ } = this.params;
     this.y -= rise - this.r;
     if (variationY) this.y += randInt(this.rng, -this.r, this.r) * variationY;
     this.x += randInt(this.rng, -this.r, this.r) * variationX;
+    if (variationZ) this.z += randInt(this.rng, -this.r, this.r) * variationZ;
     this.originalR -= this.burnRate;
     this.r = Math.trunc(this.originalR);
     if (this.r <= 0) this.r = 1;
@@ -74,6 +77,7 @@ export class Flame {
   constructor(x, y, params, rng = Math.random) {
     this.x = x;
     this.y = y;
+    this.z = 0;
     this.params = params;
     this.rng = rng;
     this.flameParticles = Array.from({ length: params.count }, () => this.spawn(INITIAL_MAX_RADIUS));
@@ -82,7 +86,7 @@ export class Flame {
   spawn(maxRadius) {
     const { rng, params } = this;
     const x = this.x + randInt(rng, -params.spawnWidth, params.spawnWidth);
-    return new FlameParticle(x, this.y, randInt(rng, 1, maxRadius), params, rng);
+    return new FlameParticle(x, this.y, randInt(rng, 1, maxRadius), params, rng, this.z);
   }
 
   step() {
@@ -249,6 +253,54 @@ export function placeHand(flames, landmarks, arc = 0, from = null, t = 1) {
 
 const px = (v, size) => Math.trunc(v * size);
 
+const FACE_SIDES = [234, 454];
+const FACE_TOP = 10;
+const CHIN = 152;
+
+const minus = (a, b) => a.map((v, i) => v - b[i]);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const scale = (a, k) => a.map((v) => v * k);
+const length = (a) => Math.hypot(...a) || 1;
+// Landmark z has about the same scale as x
+const toPixels = ({ x, y, z }) => [x * WIDTH, y * HEIGHT, z * WIDTH];
+
+function faceSides(face) {
+  const [a, b] = FACE_SIDES.map((i) => toPixels(face[i]));
+  const across = minus(b, a);
+  return { across, width: length(across), middle: a.map((v, i) => (v + b[i]) / 2) };
+}
+
+// Ellipsoid for the skull, which the face mesh lacks, sized to stay just under the face
+export function headShape(face, size = 1) {
+  if (!face) return null;
+  const { across, width, middle } = faceSides(face);
+  const right = scale(across, 1 / width);
+  const top = toPixels(face[FACE_TOP]);
+  const chin = toPixels(face[CHIN]);
+  const rise = minus(top, chin);
+  const upright = minus(rise, scale(right, dot(rise, right)));
+  const up = scale(upright, 1 / length(upright));
+  const forward = [
+    right[1] * up[2] - right[2] * up[1],
+    right[2] * up[0] - right[0] * up[2],
+    right[0] * up[1] - right[1] * up[0],
+  ];
+  const height = dot(minus(top, middle), up) + dot(minus(chin, middle), up);
+  const at = (i) => middle[i] + up[i] * (height / 2 + 0.15 * width) - forward[i] * 0.15 * width;
+  return {
+    center: [at(0), at(1), at(2)],
+    axes: [scale(right, 0.52 * width * size), scale(up, 0.95 * width * size), scale(forward, 0.6 * width * size)],
+  };
+}
+
+// Pushes away from the head's middle, so a turned head's far eye goes behind the face
+export function flameDepth(face, landmark, distance) {
+  const { width, middle } = faceSides(face);
+  const point = toPixels(landmark);
+  const out = minus(point, middle);
+  return point[2] + (distance * width * out[2]) / length(out);
+}
+
 export function irisAnchor(landmarks, indices) {
   if (!landmarks || landmarks.length < IRIS_LANDMARK_COUNT) return null;
   let best = null;
@@ -259,15 +311,17 @@ export function irisAnchor(landmarks, indices) {
 }
 
 // find_mesh_in_face appends in landmark order, so the last iris point is the highest index
-export function placeIris(flames, landmarks, indices, { jitter }, rng = Math.random) {
+export function placeIris(flames, landmarks, indices, { jitter, distance }, rng = Math.random) {
   park(flames);
   const anchor = irisAnchor(landmarks, indices);
   if (!anchor) return;
   const x = px(anchor.lm.x, WIDTH);
   const y = px(anchor.lm.y, HEIGHT);
+  const z = flameDepth(landmarks, anchor.lm, distance);
   for (const f of flames) {
     f.x = x + randInt(rng, -jitter, jitter);
     f.y = y + randInt(rng, -jitter, jitter);
+    f.z = z;
   }
 }
 
@@ -285,7 +339,7 @@ export function mouthGapPx(landmarks) {
   return maxY - minY;
 }
 
-export function placeMouth(flames, landmarks, { jitter, openPx }, rng = Math.random) {
+export function placeMouth(flames, landmarks, { jitter, distance, openPx }, rng = Math.random) {
   park(flames);
   const gap = mouthGapPx(landmarks);
   if (gap === null || gap <= openPx) return;
@@ -293,6 +347,7 @@ export function placeMouth(flames, landmarks, { jitter, openPx }, rng = Math.ran
     const lm = landmarks[MOUTH_LANDMARKS[i]];
     flames[i].x = px(lm.x, WIDTH) + randInt(rng, -jitter, jitter);
     flames[i].y = px(lm.y, HEIGHT) + randInt(rng, -jitter, jitter);
+    flames[i].z = flameDepth(landmarks, lm, distance);
   }
 }
 

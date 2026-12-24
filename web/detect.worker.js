@@ -65,18 +65,19 @@ async function load() {
     ...task.options,
   });
   const contours = Landmarker.FACE_LANDMARKS_CONTOURS ?? null;
+  const tesselation = Landmarker.FACE_LANDMARKS_TESSELATION ?? null;
   try {
-    return { created: await Landmarker.createFromOptions(fileset, options('GPU')), contours, delegate: 'GPU' };
+    return { created: await Landmarker.createFromOptions(fileset, options('GPU')), contours, tesselation, delegate: 'GPU' };
   } catch {
     // Some browsers expose WebGL2 yet still refuse the GPU delegate
-    return { created: await Landmarker.createFromOptions(fileset, options('CPU')), contours, delegate: 'CPU' };
+    return { created: await Landmarker.createFromOptions(fileset, options('CPU')), contours, tesselation, delegate: 'CPU' };
   }
 }
 
 load().then(
-  ({ created, contours, delegate }) => {
+  ({ created, contours, tesselation, delegate }) => {
     landmarker = created;
-    postMessage({ type: 'ready', contours, delegate });
+    postMessage({ type: 'ready', contours, tesselation, delegate });
   },
   (e) => postMessage({ type: 'error', message: e?.message ?? String(e) }),
 );

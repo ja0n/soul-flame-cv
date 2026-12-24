@@ -34,17 +34,17 @@ const FLAME_CONTROLS = [
   ['haloOpacity', 'halo opacity', 0, 1, 0.01],
   ['haloScale', 'halo size (x core)', 1, 8, 0.1],
 ];
-const JITTER_CONTROL = ['jitter', 'position jitter (px)', 0, 60, 1];
+const FACE_CONTROLS = [
+  ['jitter', 'position jitter (px)', 0, 60, 1],
+  ['variationZ', 'depth variation', 0, 5, 0.05],
+  ['distance', 'distance from face', 0, 1.5, 0.05],
+];
 
 // onView gets the key of the view setting that changed
-export async function createPanel(params, { onChange, onView }) {
+export async function createPanel(params, onView) {
   const { GUI } = await import(DAT_GUI);
   const gui = new GUI({ width: 320 });
   const folders = [];
-  const changed = () => {
-    saveParams(params);
-    onChange();
-  };
 
   const folder = (title, group, controls) => {
     const f = gui.addFolder(title);
@@ -52,15 +52,15 @@ export async function createPanel(params, { onChange, onView }) {
     for (const [key, label, ...range] of controls) {
       const control = group === 'colours' ? f.addColor(params[group], key) : f.add(params[group], key, ...range);
       control.name(label).onChange(() => {
-        changed();
+        saveParams(params);
         if (group === 'view') onView(key);
       });
     }
     return f;
   };
 
-  folder('Eyes', 'eyes', [...FLAME_CONTROLS, JITTER_CONTROL]);
-  folder('Mouth', 'mouth', [...FLAME_CONTROLS, JITTER_CONTROL, ['openPx', 'mouth open at (px)', 0, 150, 1]]);
+  folder('Eyes', 'eyes', [...FLAME_CONTROLS, ...FACE_CONTROLS]);
+  folder('Mouth', 'mouth', [...FLAME_CONTROLS, ...FACE_CONTROLS, ['openPx', 'mouth open at (px)', 0, 150, 1]]);
   folder('Hands', 'hands', FLAME_CONTROLS).open();
   folder('Colours (before blue boost)', 'colours', [
     ['large', 'large'],
@@ -80,6 +80,12 @@ export async function createPanel(params, { onChange, onView }) {
     ['windowMs', 'release within (ms)', 50, 1000, 10],
     ['cooldownMs', 'cooldown (ms)', 0, 2000, 50],
   ]);
+  folder('Depth', 'depth', [
+    ['hide', 'hide behind head'],
+    ['softPx', 'soft edge (px)', 1, 60, 1],
+    ['headSize', 'head size', 0.5, 1.5, 0.01],
+    ['showHead', 'show head shape'],
+  ]);
   folder('View', 'view', [
     ['mirror', 'mirror image'],
     ['sync', 'sync picture to tracking'],
@@ -91,7 +97,7 @@ export async function createPanel(params, { onChange, onView }) {
     // In place, as the flames and controls hold on to these objects
     for (const [group, values] of Object.entries(DEFAULTS)) Object.assign(params[group], values);
     for (const f of folders) f.updateDisplay();
-    changed();
+    saveParams(params);
     for (const key of Object.keys(before)) if (before[key] !== params.view[key]) onView(key);
   };
   gui.add({ reset }, 'reset').name('Reset to defaults');

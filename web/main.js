@@ -6,6 +6,7 @@ import {
   FixedStep,
   assignSides,
   HandSwitch,
+  headShape,
   SnapDetector,
   flameAfterSnap,
   gaussianKernel,
@@ -42,42 +43,13 @@ function setStatus(text, isError = false) {
 }
 
 const params = loadParams();
-const sprites = new Map();
-
-// The bright core replaces the halo instead of blending, as pygame.draw.circle does
-function makeSprite(r, group) {
-  const inner = particleSize(r, group);
-  const outer = inner * group.haloScale;
-  const size = Math.ceil(outer) * 2 + 2; // 1px margin keeps the halo edge from clipping
-  const c = size / 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  const g = canvas.getContext('2d');
-  g.fillStyle = particleColor(r, params.colours);
-  const disc = (radius, alpha) => {
-    g.globalAlpha = alpha;
-    g.beginPath();
-    g.arc(c, c, radius, 0, Math.PI * 2);
-    g.fill();
-  };
-  disc(outer, group.haloOpacity);
-  g.globalCompositeOperation = 'destination-out';
-  disc(inner, 1);
-  g.globalCompositeOperation = 'source-over';
-  disc(inner, group.coreOpacity);
-  return { canvas, half: c };
-}
-
-function spriteFor(r, group) {
-  if (!sprites.has(group)) sprites.set(group, []);
-  return (sprites.get(group)[r] ??= makeSprite(r, group));
-}
 
 const handFlames = makeFlames(21, params.hands);
 const leftIrisFlames = makeFlames(4, params.eyes);
 const rightIrisFlames = makeFlames(4, params.eyes);
 const mouthFlames = makeFlames(20, params.mouth);
-const allFlames = [...handFlames, ...leftIrisFlames, ...rightIrisFlames, ...mouthFlames];
+// In drawing order
+const allFlames = [...leftIrisFlames, ...rightIrisFlames, ...mouthFlames, ...handFlames];
 const handSwitch = new HandSwitch();
 const stepper = new FixedStep(60, 5);
 
@@ -101,6 +73,7 @@ let channels = makeChannels(params.view.holistic);
 
 let renderer = null;
 let contours = null;
+let tesselation = null;
 let objectUrl = null;
 let running = false;
 let lastVideoTime = -1;
@@ -186,10 +159,134 @@ uniform sampler2D u_src2;
 void main() {
   vec3 sketch = texture(u_src, toTex(v_uv)).rgb;
   vec4 over = texture(u_src2, toTex(v_uv));
-  vec3 c = mix(sketch, over.rgb, over.a);
-  c.b = min(1.0, c.b * 1.7);
-  o = vec4(c, 1.0);
+  o = vec4(mix(sketch, over.rgb, over.a), 1.0);
 }`;
+
+const FS_BOOST = `${HEAD}
+uniform sampler2D u_src;
+void main() {
+  vec3 c = texture(u_src, toTex(v_uv)).rgb;
+  o = vec4(c.rg, min(1.0, c.b * 1.7), 1.0);
+}`;
+
+// Positions are in pixels, y down and z away from the camera
+const TO_CLIP = `
+const vec2 SIZE = vec2(${WIDTH}.0, ${HEIGHT}.0);
+const float Z_RANGE = 4000.0;
+vec4 toClip(vec3 p) {
+  return vec4(p.x / SIZE.x * 2.0 - 1.0, 1.0 - p.y / SIZE.y * 2.0, clamp(p.z / Z_RANGE, -1.0, 1.0), 1.0);
+}
+`;
+
+const VS_HEAD = `#version 300 es
+layout(location = 0) in vec3 a_pos;
+uniform vec3 u_center;
+uniform mat3 u_axes;
+${TO_CLIP}
+void main() { gl_Position = toClip(u_center + u_axes * a_pos); }`;
+
+const FS_HEAD = `#version 300 es
+precision highp float;
+void main() {}`;
+
+const VS_PARTICLE = `#version 300 es
+layout(location = 0) in vec2 a_corner;
+layout(location = 1) in vec4 a_ball; // x, y, z, core radius
+layout(location = 2) in vec4 a_color; // rgb, halo radius
+layout(location = 3) in vec3 a_look; // core opacity, halo opacity, can be hidden
+out vec2 v_offset;
+flat out vec2 v_radii;
+flat out vec4 v_color;
+flat out vec3 v_look;
+${TO_CLIP}
+void main() {
+  float reach = max(a_ball.w, a_color.w) + 1.0;
+  v_offset = a_corner * reach;
+  v_radii = vec2(a_ball.w, a_color.w);
+  v_color = vec4(a_color.rgb, clamp(a_ball.z / Z_RANGE, -1.0, 1.0) * Z_RANGE);
+  v_look = a_look;
+  gl_Position = toClip(vec3(a_ball.xy + v_offset, 0.0));
+}`;
+
+const FS_PARTICLE = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D u_depth;
+uniform float u_soft;
+in vec2 v_offset;
+flat in vec2 v_radii;
+flat in vec4 v_color; // rgb, z
+flat in vec3 v_look;
+out vec4 o;
+${TO_CLIP}
+void main() {
+  float d = length(v_offset);
+  vec2 inside = clamp(v_radii - d + 0.5, 0.0, 1.0);
+  // The bright core replaces the halo instead of blending, as pygame.draw.circle does
+  float alpha = mix(v_look.y * inside.y, v_look.x, inside.x);
+  float depth = texelFetch(u_depth, ivec2(gl_FragCoord.xy), 0).r;
+  float behind = v_color.w - (depth * 2.0 - 1.0) * Z_RANGE;
+  if (depth < 1.0) alpha *= 1.0 - v_look.z * smoothstep(0.0, u_soft, behind);
+  o = vec4(v_color.rgb, alpha);
+}`;
+
+const FS_SHOW_HEAD = `${HEAD}
+uniform sampler2D u_src;
+void main() {
+  float depth = texture(u_src, toTex(v_uv)).r;
+  if (depth == 1.0) discard;
+  float bands = fract((depth * 2.0 - 1.0) * 4000.0 / 20.0);
+  o = vec4(1.0, 0.4 + 0.5 * bands, 0.1, 0.6);
+}`;
+
+const FLOATS_PER_PARTICLE = 11;
+
+function sphere(rows = 16, columns = 24) {
+  const at = (row, column) => {
+    const a = (Math.PI * row) / rows;
+    const b = (2 * Math.PI * column) / columns;
+    return [Math.sin(a) * Math.cos(b), Math.cos(a), Math.sin(a) * Math.sin(b)];
+  };
+  const points = [];
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < columns; j++) {
+      const [a, b, c, d] = [at(i, j), at(i, j + 1), at(i + 1, j), at(i + 1, j + 1)];
+      points.push(...a, ...b, ...c, ...c, ...b, ...d);
+    }
+  }
+  return new Float32Array(points);
+}
+
+const rgb = (hex) => [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) || 0) / 255);
+
+let particleData = new Float32Array(0);
+
+function packParticles(flames) {
+  const count = flames.reduce((n, f) => n + f.flameParticles.length, 0);
+  if (particleData.length < count * FLOATS_PER_PARTICLE) particleData = new Float32Array(count * FLOATS_PER_PARTICLE);
+  const colours = [0, 1, 2, 3, 4].map((r) => rgb(particleColor(r, params.colours)));
+  let i = 0;
+  for (const { flameParticles, params: group } of flames) {
+    const sizes = [0, 1, 2, 3, 4].map((r) => particleSize(r, group));
+    // Hand depths are not comparable with the face's
+    const hideable = params.depth.hide && group !== params.hands ? 1 : 0;
+    for (const p of flameParticles) {
+      const size = sizes[p.r];
+      particleData[i++] = p.x;
+      particleData[i++] = p.y;
+      particleData[i++] = p.z;
+      particleData[i++] = size;
+      particleData[i++] = colours[p.r][0];
+      particleData[i++] = colours[p.r][1];
+      particleData[i++] = colours[p.r][2];
+      particleData[i++] = size * group.haloScale;
+      particleData[i++] = group.coreOpacity;
+      particleData[i++] = group.haloOpacity;
+      particleData[i++] = hideable;
+    }
+  }
+  return count;
+}
 
 function createRenderer(gl) {
   const compile = (type, src) => {
@@ -200,9 +297,9 @@ function createRenderer(gl) {
     return s;
   };
   const vert = compile(gl.VERTEX_SHADER, VERT);
-  const program = (fragSrc) => {
+  const program = (fragSrc, vertex = vert) => {
     const p = gl.createProgram();
-    gl.attachShader(p, vert);
+    gl.attachShader(p, vertex);
     gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragSrc));
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'program link failed');
@@ -246,6 +343,14 @@ function createRenderer(gl) {
   const texA = makeTarget();
   const texB = makeTarget();
   const texC = makeTarget();
+  const texScene = makeTarget();
+  const depthTex = makeTexture(gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, WIDTH, HEIGHT, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  const depthFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, depthFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, WIDTH, HEIGHT);
 
@@ -254,6 +359,36 @@ function createRenderer(gl) {
   const pDiv = program(FS_DIVIDE);
   const pSketch = program(FS_SKETCH);
   const pComposite = program(FS_COMPOSITE);
+  const pBoost = program(FS_BOOST);
+  const pHead = program(FS_HEAD, compile(gl.VERTEX_SHADER, VS_HEAD));
+  const pParticle = program(FS_PARTICLE, compile(gl.VERTEX_SHADER, VS_PARTICLE));
+  const pShowHead = program(FS_SHOW_HEAD);
+
+  const makeMesh = (data) => {
+    const mesh = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: data ? data.length / 3 : 0 };
+    gl.bindVertexArray(mesh.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
+    if (data) gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    return mesh;
+  };
+  const skull = makeMesh(sphere());
+  const faceMesh = makeMesh(null);
+
+  const particleVao = gl.createVertexArray();
+  const particleBuffer = gl.createBuffer();
+  gl.bindVertexArray(particleVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, 1, 1, 1, -1, -1, 1, -1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
+  for (const [loc, size, offset] of [[1, 4, 0], [2, 4, 16], [3, 3, 32]]) {
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, FLOATS_PER_PARTICLE * 4, offset);
+    gl.vertexAttribDivisor(loc, 1);
+  }
   gl.useProgram(pBlur.prog);
   gl.uniform1fv(pBlur.u('u_kernel[0]'), gaussianKernel(KSIZE, SIGMA));
   gl.uniform2f(pBlur.u('u_texel'), 1 / WIDTH, 1 / HEIGHT);
@@ -282,8 +417,52 @@ function createRenderer(gl) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
 
+  const drawHead = (face) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, depthFbo);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    if (face) {
+      gl.useProgram(pHead.prog);
+      const { center, axes } = headShape(face, params.depth.headSize);
+      gl.uniform3fv(pHead.u('u_center'), center);
+      gl.uniformMatrix3fv(pHead.u('u_axes'), false, axes.flat());
+      gl.bindVertexArray(skull.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, skull.count);
+      if (tesselation) {
+        // Every three edges close a triangle, so their start points are its corners
+        const points = new Float32Array(tesselation.length * 3);
+        tesselation.forEach(({ start }, i) => {
+          points.set([face[start].x * WIDTH, face[start].y * HEIGHT, face[start].z * WIDTH], i * 3);
+        });
+        gl.uniform3f(pHead.u('u_center'), 0, 0, 0);
+        gl.uniformMatrix3fv(pHead.u('u_axes'), false, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        gl.bindVertexArray(faceMesh.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, faceMesh.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, points, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, tesselation.length);
+      }
+    }
+    gl.disable(gl.DEPTH_TEST);
+  };
+
+  const drawParticles = (flames) => {
+    const count = packParticles(flames);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, texScene.fbo);
+    gl.useProgram(pParticle.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, depthTex);
+    gl.uniform1i(pParticle.u('u_depth'), 0);
+    gl.uniform1f(pParticle.u('u_soft'), params.depth.softPx);
+    gl.bindVertexArray(particleVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, particleData.subarray(0, count * FLOATS_PER_PARTICLE), gl.DYNAMIC_DRAW);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+  };
+
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
   return {
-    render(source, overlayCanvas) {
+    render(source, overlayCanvas, face, flames) {
       gl.bindVertexArray(vao);
       upload(videoTex, source);
       draw(texGray, pGray, videoTex);
@@ -298,16 +477,19 @@ function createRenderer(gl) {
       draw(texB, pBlur, texA);
       draw(texGray, pSketch, texC, texB);
       upload(overlayTex, overlayCanvas);
-      draw(null, pComposite, texGray, overlayTex);
+      draw(texScene, pComposite, texGray, overlayTex);
+      drawHead(params.depth.hide || params.depth.showHead ? face : null);
+      gl.enable(gl.BLEND);
+      if (params.depth.showHead) {
+        gl.bindVertexArray(vao);
+        draw(texScene, pShowHead, depthTex);
+      }
+      drawParticles(flames);
+      gl.disable(gl.BLEND);
+      gl.bindVertexArray(vao);
+      draw(null, pBoost, texScene);
     },
   };
-}
-
-function drawFlame(flame) {
-  for (const p of flame.flameParticles) {
-    const s = spriteFor(p.r, flame.params);
-    ctx.drawImage(s.canvas, p.x - s.half, p.y - s.half);
-  }
 }
 
 function drawFaceContours(face) {
@@ -343,10 +525,6 @@ function drawOverlay(face, fps) {
   if (params.view.mirror) ctx.setTransform(-1, 0, 0, 1, WIDTH, 0);
   ctx.fillText(`${Math.trunc(fps)} FPS${rates}`, 10, 70);
   ctx.restore();
-  for (const f of leftIrisFlames) drawFlame(f);
-  for (const f of rightIrisFlames) drawFlame(f);
-  for (const f of mouthFlames) drawFlame(f);
-  for (const f of handFlames) drawFlame(f);
 }
 
 function sendFrame(channel, now, source) {
@@ -397,7 +575,7 @@ function frame(now) {
   });
   drawOverlay(landmarks.face, dt > 0 ? 1 / dt : 0);
 
-  renderer.render(sync && hasShown ? shown : video, overlay);
+  renderer.render(sync && hasShown ? shown : video, overlay, landmarks.face, allFlames);
 }
 
 function reportStatus() {
@@ -432,6 +610,7 @@ function resetWorkers() {
     channel.lastNow = 0;
   }
   contours = null;
+  tesselation = null;
 }
 
 function moveFlame(change) {
@@ -454,6 +633,7 @@ function onWorkerMessage(channel, msg) {
     channel.ready = true;
     channel.delegate = msg.delegate;
     if (msg.contours) contours = msg.contours;
+    if (msg.tesselation) tesselation = msg.tesselation;
     reportStatus();
     return;
   }
@@ -611,6 +791,6 @@ if (!gl) {
 }
 
 applyView.mirror();
-createPanel(params, { onChange: () => sprites.clear(), onView: (key) => applyView[key]() }).catch((e) => {
+createPanel(params, (key) => applyView[key]()).catch((e) => {
   setStatus(`Settings panel unavailable: ${e.message}`, true);
 });

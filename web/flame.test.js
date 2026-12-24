@@ -13,6 +13,7 @@ import {
   SnapDetector,
   flameAfterSnap,
   gaussianKernel,
+  headShape,
   landmarkMedian,
   makeFlames,
   median,
@@ -40,7 +41,7 @@ function mulberry32(seed) {
 
 const lms = (pts) => pts.map(([x, y]) => ({ x, y }));
 const face = (n = 478) =>
-  Array.from({ length: n }, (_, i) => ({ x: (i % 50) / 100, y: Math.floor(i / 50) / 100 }));
+  Array.from({ length: n }, (_, i) => ({ x: (i % 50) / 100, y: Math.floor(i / 50) / 100, z: 0 }));
 const isParked = (f) => f.x === -500 && f.y === -500;
 
 test('particle: initial state, motion and burn-down', () => {
@@ -382,4 +383,59 @@ test('params: saved values are merged only when valid', () => {
   });
   merged.eyes.sizeMin = 99;
   assert.notEqual(DEFAULTS.eyes.sizeMin, 99);
+});
+
+// Ears, top, chin and eyes in face widths from the middle of the head, as measured on a real face
+function turnedFace(degrees) {
+  const points = { 234: [-0.5, 0, 0], 454: [0.5, 0, 0], 10: [0, -0.8, -0.55], 152: [0, 0.8, -0.4], 168: [0, -0.2, -0.57], 472: [-0.25, -0.2, -0.45], 477: [0.25, -0.2, -0.45] };
+  const a = (degrees * Math.PI) / 180;
+  const f = face();
+  for (const [i, [x, y, z]] of Object.entries(points)) {
+    const turned = [x * Math.cos(a) - z * Math.sin(a), y, x * Math.sin(a) + z * Math.cos(a)];
+    f[i] = { x: 0.5 + turned[0] * 0.2, y: 0.5 + (turned[1] * 0.2 * 800) / 600, z: turned[2] * 0.2 };
+  }
+  return f;
+}
+
+test('depth: eye flames float in front of the face, and the far one goes behind when it turns', () => {
+  const depths = (degrees) => {
+    const f = turnedFace(degrees);
+    const [left, right] = [makeFlames(4, eyes), makeFlames(4, eyes)];
+    placeIris(left, f, LEFT_IRIS_LANDMARKS, eyes);
+    placeIris(right, f, RIGHT_IRIS_LANDMARKS, eyes);
+    return { far: left[0].z, near: right[0].z, bridge: f[168].z * 800, step: left[0].spawn(1).z };
+  };
+  const front = depths(0);
+  assert.ok(front.far < front.bridge && front.near < front.bridge);
+  assert.equal(front.step, front.far, 'particles are born at the flame depth');
+  const turned = depths(60);
+  assert.ok(turned.far > turned.bridge, 'far eye is behind the nose bridge');
+  assert.ok(turned.near < turned.bridge);
+});
+
+test('depth: particles drift in z only when asked to', () => {
+  const drift = (variationZ) => {
+    const flame = new Flame(0, 0, { ...eyes, variationZ }, mulberry32(4));
+    flame.step();
+    return flame.flameParticles.some((p) => p.z !== 0);
+  };
+  assert.equal(drift(0), false);
+  assert.equal(drift(undefined), false);
+  assert.equal(drift(1), true);
+});
+
+test('head shape: turns with the face and stays under it', () => {
+  assert.equal(headShape(null), null);
+  const reach = ({ center, axes }, p) => {
+    const d = p.map((v, i) => v - center[i]);
+    return Math.hypot(...axes.map((a) => (d[0] * a[0] + d[1] * a[1] + d[2] * a[2]) / (a[0] ** 2 + a[1] ** 2 + a[2] ** 2)));
+  };
+  for (const degrees of [0, 45, 90]) {
+    const f = turnedFace(degrees);
+    const head = headShape(f);
+    for (const i of [10, 152, 168, 472, 477]) assert.ok(reach(head, [f[i].x * 800, f[i].y * 600, f[i].z * 800]) > 1, `${degrees}: ${i}`);
+    const forward = head.axes[2];
+    const angle = (Math.atan2(forward[0], -forward[2]) * 180) / Math.PI;
+    assert.ok(Math.abs(angle - degrees) < 1, `${degrees} vs ${angle}`);
+  }
 });
