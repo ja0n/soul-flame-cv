@@ -11,22 +11,23 @@ python3 -m venv .venv
 
 ### Install Depedencies
 ```
-pip install -r requirements.txt
+pip install -r python/requirements.txt
 ```
 
 ## Usage:
-Run from command line passing a file path or leave empty for fetching frames from camera (webcam) feed
+The Python version lives in `python/`. Run from command line passing a file path or leave empty for fetching frames from camera (webcam) feed
 ```
-python soul_flame.py <video_file_path>
+python python/soul_flame.py <video_file_path>
 ```
 
 ## Web version
 
-A browser port lives in `web/` (plain ES modules, no framework and no build step; the
-MediaPipe models and wasm are loaded from the CDN at runtime). Serve the folder, open
-http://localhost:8000, then click "Start webcam", "Load sample video" or pick a local video (videos loop):
+The browser port sits at the root, so GitHub Pages can serve it as is (plain ES modules, no framework and no
+build step; the MediaPipe models and wasm are loaded from the CDN at runtime). To run it locally, serve the
+folder, open http://localhost:8000, then click "Start webcam", "Load sample video" or pick a local video (videos
+loop):
 
-    python3 -m http.server -d web 8000
+    python3 -m http.server 8000 --bind 127.0.0.1
 
 The sample video is cut from [American Sign Language demo - Travis
 Dougherty](https://commons.wikimedia.org/wiki/File:American_Sign_Language_demo_-_Travis_Dougherty.ogv) by
@@ -53,4 +54,4 @@ The burning hand glows from within. The Hand effect folder switches to a hand ma
 clean cut, and "hand edge blur" in the Depth folder softens its outline. The flame takes longer to reach a hand
 that is further away.
 
-Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`
+Logic tests (particles, hand switching, mouth threshold): `node --test flame.test.js`
