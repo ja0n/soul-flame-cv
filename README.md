@@ -30,7 +30,8 @@ http://localhost:8000, then click "Start webcam", "Load sample video" or pick a 
 
     python3 -m http.server -d web 8000
 
-Face and hand detection each run in a Web Worker.
+Face and hand detection each run in a Web Worker. The face model loses a face turned more than about 60
+degrees, so a third worker with a pose model carries the last known face from there.
 
 Snap your fingers to pass the flame to the other hand. With "snap passes the flame" off, a snap lights the
 flame on that hand, or puts it out if that hand already has it.

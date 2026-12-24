@@ -18,6 +18,11 @@ const TASKS = {
     model: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
     options: { numHands: 2 },
   },
+  pose: {
+    className: 'PoseLandmarker',
+    model: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+    options: {},
+  },
 };
 
 // HandLandmarker assumes a mirrored image and ours is not, so a category names the other hand
@@ -37,12 +42,17 @@ function splitHands(result) {
   return hands;
 }
 
+// The first 11 pose points are the head
+const headOf = (points) => points?.[0]?.slice(0, 11) ?? null;
+
 const EXTRACT = {
   face: (result) => ({ face: result?.faceLandmarks?.[0] ?? null }),
   hand: splitHands,
+  pose: (result) => ({ pose: headOf(result?.landmarks) }),
   // Holistic names hands after the person's own side, so no mirroring correction
   holistic: (result) => ({
     face: result?.faceLandmarks?.[0] ?? null,
+    pose: headOf(result?.poseLandmarks),
     leftHand: result?.leftHandLandmarks?.[0] ?? null,
     rightHand: result?.rightHandLandmarks?.[0] ?? null,
   }),

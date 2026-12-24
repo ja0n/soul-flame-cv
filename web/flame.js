@@ -293,6 +293,132 @@ export function headShape(face, size = 1) {
   };
 }
 
+// Face mesh points under the pose model's head points: nose, eyes, ears and mouth corners
+const POSE_ON_FACE = [1, 362, 473, 263, 133, 468, 33, 454, 234, 291, 61];
+// Keeps the head's size steady, as noisy points can otherwise pass for a size change
+const SCALE_STIFFNESS = 3;
+
+function rotation([a, b, c]) {
+  const [ca, cb, cc] = [a, b, c].map(Math.cos);
+  const [sa, sb, sc] = [a, b, c].map(Math.sin);
+  return [
+    [cb * cc, sa * sb * cc - ca * sc, ca * sb * cc + sa * sc],
+    [cb * sc, sa * sb * sc + ca * cc, ca * sb * sc - sa * cc],
+    [-sb, sa * cb, ca * cb],
+  ];
+}
+
+// Gauss-Jordan elimination with row swaps
+function solve(matrix, vector) {
+  const rows = matrix.map((row, i) => [...row, vector[i]]);
+  for (let i = 0; i < rows.length; i++) {
+    let pivot = i;
+    for (let j = i + 1; j < rows.length; j++) if (Math.abs(rows[j][i]) > Math.abs(rows[pivot][i])) pivot = j;
+    [rows[i], rows[pivot]] = [rows[pivot], rows[i]];
+    rows.forEach((row, j) => {
+      if (j === i) return;
+      const k = row[i] / rows[i][i];
+      for (let c = i; c < row.length; c++) row[c] -= k * rows[i][c];
+    });
+  }
+  return rows.map((row, i) => row.at(-1) / row[i]);
+}
+
+// Uses only x and y of the new pose, as the pose model's depth is too rough
+export function turnFace({ face, pose }, newPose) {
+  const known = pose.map((p, i) => [p.x * WIDTH, p.y * HEIGHT, face[POSE_ON_FACE[i]].z * WIDTH]);
+  const seen = newPose.map((p) => [p.x * WIDTH, p.y * HEIGHT]);
+  const average = (points) => points[0].map((_, k) => points.reduce((sum, p) => sum + p[k], 0) / points.length);
+  const from = average(known);
+  const to = average(seen);
+  const arms = known.map((p) => minus(p, from));
+  const size = Math.sqrt(arms.reduce((sum, a) => sum + dot(a, a), 0) / arms.length) || 1;
+
+  // Three angles, log scale and offset, by Gauss-Newton with numeric slopes
+  let fit = [0, 0, 0, 0, 0, 0];
+  const errors = (v) => {
+    const turn = rotation(v);
+    const grow = Math.exp(v[3]);
+    const out = [SCALE_STIFFNESS * v[3]];
+    arms.forEach((arm, i) => {
+      for (const k of [0, 1]) out.push((grow * dot(turn[k], arm) - (seen[i][k] - to[k])) / size + v[4 + k]);
+    });
+    return out;
+  };
+  for (let step = 0; step < 12; step++) {
+    const now = errors(fit);
+    const slopes = fit.map((_, j) => errors(fit.map((v, k) => (k === j ? v + 1e-4 : v))).map((e, i) => (e - now[i]) / 1e-4));
+    const sum = (a, b) => a.reduce((total, v, i) => total + v * b[i], 0);
+    // The small diagonal term keeps an ambiguous pose solvable
+    const normal = slopes.map((a, i) => slopes.map((b, j) => sum(a, b) + (i === j ? 1e-4 : 0)));
+    const change = solve(normal, slopes.map((a) => -sum(a, now)));
+    fit = fit.map((v, i) => v + Math.max(-0.5, Math.min(0.5, change[i])));
+  }
+
+  const turn = rotation(fit);
+  const grow = Math.exp(fit[3]);
+  return face.map((landmark) => {
+    const arm = minus(toPixels(landmark), from);
+    const [x, y, z] = turn.map((row) => grow * dot(row, arm));
+    return { x: (x + to[0] + fit[4] * size) / WIDTH, y: (y + to[1] + fit[5] * size) / HEIGHT, z: (z + from[2]) / WIDTH };
+  });
+}
+
+const TURNED = Math.sin((35 * Math.PI) / 180);
+const POSE_REFRESH_MS = 1000;
+const POSE_LOST_MS = 500;
+const HANDOVER_MS = 300;
+
+// The face model loses a face past about 60 degrees, so the pose carries the last known one
+export class FaceTracker {
+  constructor() {
+    this.face = null;
+    this.known = null; // A face and the pose seen with it
+    this.knownAt = -Infinity;
+    this.poseAt = -Infinity;
+    this.estimatedAt = -Infinity;
+    this.output = null;
+  }
+
+  // Skips most pose work while the face is easy to see. Times are in milliseconds
+  needsPose(now) {
+    if (!this.face || now - this.knownAt > POSE_REFRESH_MS) return true;
+    const { across, width } = faceSides(this.face);
+    return Math.abs(across[2]) / width > TURNED;
+  }
+
+  // A result has face, pose or both. Null means looked for but not found
+  update({ face, pose }, now) {
+    if (face !== undefined) {
+      this.face = face;
+      if (face) this.show(face, now);
+    }
+    if (pose) {
+      this.poseAt = now;
+      if (this.face) {
+        this.known = { face: this.face, pose };
+        this.knownAt = now;
+      } else if (this.known) {
+        this.estimatedAt = now;
+        this.show(turnFace(this.known, pose), now);
+      }
+    }
+    if (!this.face && now - this.poseAt > POSE_LOST_MS) this.output = null;
+    return this.output;
+  }
+
+  // The two models disagree slightly and can alternate, so ease between them
+  show(face, now) {
+    const last = this.output;
+    if (!last || now - this.estimatedAt > HANDOVER_MS) {
+      this.output = face;
+      return;
+    }
+    const ease = (a, b) => a + (b - a) * 0.35;
+    this.output = face.map((p, i) => ({ x: ease(last[i].x, p.x), y: ease(last[i].y, p.y), z: ease(last[i].z, p.z) }));
+  }
+}
+
 // Pushes away from the head's middle, so a turned head's far eye goes behind the face
 export function flameDepth(face, landmark, distance) {
   const { width, middle } = faceSides(face);

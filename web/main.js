@@ -3,6 +3,7 @@ import {
   LEFT_IRIS_LANDMARKS,
   RIGHT_IRIS_LANDMARKS,
   WIDTH,
+  FaceTracker,
   FixedStep,
   assignSides,
   HandSwitch,
@@ -51,6 +52,7 @@ const mouthFlames = makeFlames(20, params.mouth);
 // In drawing order
 const allFlames = [...leftIrisFlames, ...rightIrisFlames, ...mouthFlames, ...handFlames];
 const handSwitch = new HandSwitch();
+let faceTracker = new FaceTracker();
 const stepper = new FixedStep(60, 5);
 
 const makeCanvas = () => Object.assign(document.createElement('canvas'), { width: WIDTH, height: HEIGHT });
@@ -65,7 +67,7 @@ const syncing = () => params.view.sync && channels.every((c) => c.ready);
 function makeChannels(holistic) {
   const specs = holistic
     ? [['holistic', ['face', 'leftHand', 'rightHand']]]
-    : [['face', ['face']], ['hand', ['leftHand', 'rightHand']]];
+    : [['face', ['face']], ['hand', ['leftHand', 'rightHand']], ['pose', []]];
   return specs.map(([kind, parts]) => ({ kind, parts, worker: null, ready: false, inFlight: false, delegate: null, fps: 0, lastNow: 0 }));
 }
 
@@ -552,13 +554,14 @@ function frame(now) {
   lastFrameNow = now;
 
   const sync = syncing();
+  const wanted = channels.filter((c) => c.kind !== 'pose' || faceTracker.needsPose(now));
   if (!sync) {
-    for (const channel of channels) {
+    for (const channel of wanted) {
       if (channel.ready && !channel.inFlight) sendFrame(channel, now, video);
     }
   } else if (channels.every((c) => !c.inFlight)) {
     held.getContext('2d').drawImage(video, 0, 0, WIDTH, HEIGHT);
-    for (const channel of channels) sendFrame(channel, now, held);
+    for (const channel of wanted) sendFrame(channel, now, held);
   }
 
   const activeLandmarks = handSwitch.activeHand === 'left' ? landmarks.leftHand : landmarks.rightHand;
@@ -650,6 +653,7 @@ function onWorkerMessage(channel, msg) {
   const target = sync ? staged : landmarks;
   const found = channel.kind === 'hand' ? assignSides(msg, target.face) : msg;
   for (const part of channel.parts) target[part] = found[part];
+  if (channel.kind !== 'hand') target.face = faceTracker.update(found, performance.now());
   if (sync && channels.every((c) => !c.inFlight)) {
     Object.assign(landmarks, staged);
     shown.getContext('2d').drawImage(held, 0, 0);
@@ -686,6 +690,7 @@ function switchModel() {
   channels = makeChannels(params.view.holistic);
   generation++;
   hasShown = false;
+  faceTracker = new FaceTracker();
   Object.assign(staged, { face: null, leftHand: null, rightHand: null });
   landmarks = { face: null, leftHand: null, rightHand: null };
   if (!running) return;
@@ -706,6 +711,7 @@ function detachVideo() {
   glide = null;
   lit = true;
   hasShown = false;
+  faceTracker = new FaceTracker();
   Object.assign(staged, { face: null, leftHand: null, rightHand: null });
   generation++;
   landmarks = { face: null, leftHand: null, rightHand: null };

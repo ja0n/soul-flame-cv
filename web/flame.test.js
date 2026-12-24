@@ -6,11 +6,13 @@ import {
   LEFT_IRIS_LANDMARKS,
   MOUTH_LANDMARKS,
   RIGHT_IRIS_LANDMARKS,
+  FaceTracker,
   Flame,
   FlameParticle,
   FixedStep,
   HandSwitch,
   SnapDetector,
+  turnFace,
   flameAfterSnap,
   gaussianKernel,
   headShape,
@@ -438,4 +440,60 @@ test('head shape: turns with the face and stays under it', () => {
     const angle = (Math.atan2(forward[0], -forward[2]) * 180) / Math.PI;
     assert.ok(Math.abs(angle - degrees) < 1, `${degrees} vs ${angle}`);
   }
+});
+
+// Nose, eyes, ears and mouth corners as the pose model orders them, in face widths
+const HEAD = [
+  [1, 0, 0.1, -0.68], [362, 0.12, -0.2, -0.43], [473, 0.25, -0.2, -0.45], [263, 0.35, -0.2, -0.35], [133, -0.12, -0.2, -0.43],
+  [468, -0.25, -0.2, -0.45], [33, -0.35, -0.2, -0.35], [454, 0.5, 0, 0], [234, -0.5, 0, 0], [291, 0.2, 0.4, -0.45], [61, -0.2, 0.4, -0.45],
+];
+function headAt(degrees, shift = 0) {
+  const a = (degrees * Math.PI) / 180;
+  const f = face();
+  for (const [i, x, y, z] of HEAD) {
+    f[i] = {
+      x: 0.5 + shift + (x * Math.cos(a) - z * Math.sin(a)) * 0.2,
+      y: 0.5 + (y * 0.2 * 800) / 600,
+      z: (x * Math.sin(a) + z * Math.cos(a)) * 0.2,
+    };
+  }
+  // The pose model's depth is unreliable, so make sure it is ignored
+  return { face: f, pose: HEAD.map(([i]) => ({ x: f[i].x, y: f[i].y, z: NaN })) };
+}
+const yawOf = (f) => (Math.atan2(f[454].z - f[234].z, f[454].x - f[234].x) * 180) / Math.PI;
+
+test('side view: a known face follows the pose points', () => {
+  const known = headAt(40);
+  for (const degrees of [40, 60, 85]) {
+    const turned = turnFace(known, headAt(degrees, 0.1).pose);
+    const real = headAt(degrees, 0.1).face;
+    assert.ok(Math.abs(yawOf(turned) - degrees) < 1, `${degrees} vs ${yawOf(turned)}`);
+    for (const i of [1, 473]) assert.ok(Math.hypot((turned[i].x - real[i].x) * 800, (turned[i].y - real[i].y) * 600) < 2);
+  }
+  assert.ok(Math.abs(yawOf(turnFace(headAt(-40), headAt(-80).pose)) + 80) < 1);
+});
+
+test('side view: the pose takes over when the face is lost and lets go when both are', () => {
+  const tracker = new FaceTracker();
+  assert.equal(tracker.needsPose(0), true);
+  assert.equal(tracker.update({ pose: headAt(80).pose }, 0), null, 'nothing to turn before a face was seen');
+  const { face: seen, pose } = headAt(20);
+  assert.equal(tracker.update({ face: seen }, 100), seen);
+  tracker.update({ pose }, 110);
+  assert.equal(tracker.needsPose(200), false);
+  assert.equal(tracker.needsPose(1200), true, 'refreshed now and then');
+  tracker.update({ face: headAt(50).face }, 1300);
+  assert.equal(tracker.needsPose(1300), true);
+  tracker.update({ pose: headAt(50).pose }, 1310);
+
+  assert.ok(Math.abs(yawOf(tracker.update({ face: null }, 1340)) - 50) < 1, 'keeps the last face until a pose arrives');
+  let shown = yawOf(tracker.update({ pose: headAt(75).pose }, 1350));
+  assert.ok(shown > 50 && shown < 65, 'eases in');
+  for (let now = 1380; now < 1800; now += 30) shown = yawOf(tracker.update({ pose: headAt(75).pose }, now));
+  assert.ok(Math.abs(shown - 75) < 2);
+
+  shown = yawOf(tracker.update({ face: headAt(50).face }, 1810));
+  assert.ok(shown > 60, 'eases back');
+  assert.ok(tracker.update({ face: null, pose: null }, 1900));
+  assert.equal(tracker.update({ face: null }, 2400), null);
 });
