@@ -87,12 +87,12 @@ export async function createPanel(params, onView) {
   ]);
   folder('Depth', 'depth', [
     ['hide', 'hide behind head'],
+    ['hideHand', 'hide behind hands'],
     ['softPx', 'soft edge (px)', 1, 60, 1],
     ['headSize', 'head size', 0.5, 1.5, 0.01],
-    ['showHead', 'show head shape'],
-    ['hideHand', 'hide behind hand'],
     ['handSize', 'hand thickness', 0.5, 2, 0.01],
-    ['showHand', 'show hand shape'],
+    ['handBias', 'keep hands in front', -2, 3, 0.05],
+    ['showShapes', 'show head and hands'],
   ]);
   folder('View', 'view', [
     ['mirror', 'mirror image'],

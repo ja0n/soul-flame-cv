@@ -43,7 +43,7 @@ keeps effects from trailing behind at the cost of less smooth video. Values are 
 to hide the panel.
 
 Particles have depth: a turned head hides the eye and mouth flames behind it, and the hand's flames wrap
-around its fingers. "Show head shape" and "show hand shape" in the Depth folder draw the shapes used for that.
-Hand flames always stay in front of the face.
+around its fingers. Hands also pass in front of or behind the face, judged by how big each looks. "Show head
+and hands" in the Depth folder draws the shapes used for that.
 
 Logic tests (particles, hand switching, mouth threshold): `node --test web/flame.test.js`

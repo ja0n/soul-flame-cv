@@ -239,7 +239,7 @@ export function park(flames) {
 }
 
 // from is where the flames were at a hand switch, t the progress from there
-export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0 } = {}, from = null, t = 1) {
+export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0, offset = 0 } = {}, from = null, t = 1) {
   park(flames);
   const gliding = from && t < 1;
   // Hands often hide each other while switching, so wait at the old one
@@ -248,7 +248,7 @@ export function placeHand(flames, landmarks, { arc = 0, wrap = 0, behind = 0 } =
   const spreadZ = landmarks ? wrap * palm : flames[0].spreadZ;
   for (let i = 0; i < flames.length; i++) {
     const [x, y, z] = landmarks ? toPixels(landmarks[i]) : [];
-    const to = landmarks ? { x, y, z: z + behind * palm } : from[i];
+    const to = landmarks ? { x, y, z: z + behind * palm + offset } : from[i];
     const a = gliding ? from[i] : to;
     const k = gliding ? 1 - (1 - t) ** 3 : 1;
     const lift = gliding ? Math.sin(Math.PI * k) * arc * Math.hypot(to.x - a.x, to.y - a.y) : 0;
@@ -264,19 +264,25 @@ const px = (v, size) => Math.trunc(v * size);
 // Bones as [from, to, thickness in palm lengths]
 const HAND_BONES = [
   ...[[0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [1, 2]].map((bone) => [...bone, 0.17]),
+  // The web of skin between thumb and index finger
+  ...[[1, 5], [2, 5]].map((bone) => [...bone, 0.13]),
   ...[[2, 3], [3, 4], [5, 6], [9, 10], [13, 14], [17, 18]].map((bone) => [...bone, 0.11]),
   ...[[6, 7], [7, 8], [10, 11], [11, 12], [14, 15], [15, 16], [18, 19], [19, 20]].map((bone) => [...bone, 0.09]),
 ];
 
 const palmLength = (hand) => length(minus(toPixels(hand[MIDDLE_KNUCKLE]), toPixels(hand[WRIST])));
 
-// Depths are relative to the wrist, so they only compare within one hand
-export function handShape(hand, size = 1) {
+// Hand depths are relative to the wrist, so offset moves them to the face's
+export function handShape(hand, size = 1, offset = 0) {
   if (!hand) return [];
   const palm = palmLength(hand);
+  const at = (i) => {
+    const [x, y, z] = toPixels(hand[i]);
+    return [x, y, z + offset];
+  };
   return HAND_BONES.map(([a, b, thickness]) => ({
-    from: toPixels(hand[a]),
-    to: toPixels(hand[b]),
+    from: at(a),
+    to: at(b),
     radius: thickness * palm * size,
   }));
 }
@@ -296,6 +302,40 @@ function faceSides(face) {
   const [a, b] = FACE_SIDES.map((i) => toPixels(face[i]));
   const across = minus(b, a);
   return { across, width: length(across), middle: a.map((v, i) => (v + b[i]) / 2) };
+}
+
+const FACE_METRES = 0.14;
+// A typical webcam's, which only sets how strongly distance counts
+const FOCAL_PX = 800;
+const HAND_FORGET_MS = 1000;
+
+// Pixels per metre, from x and y alone so a tilted hand reads the same
+function handScale(hand) {
+  if (!hand[0].world) return null;
+  const spread = (points) => {
+    const middle = [0, 1].map((k) => points.reduce((sum, p) => sum + p[k], 0) / points.length);
+    return Math.hypot(...points.flatMap((p) => [p[0] - middle[0], p[1] - middle[1]]));
+  };
+  return spread(hand.map(toPixels)) / spread(hand.map(({ world }) => [world.x, world.y]));
+}
+
+export class HandDepth {
+  constructor() {
+    this.offset = 0;
+    this.seenAt = -Infinity;
+  }
+
+  // now is in milliseconds. bias is in face widths
+  update(hand, face, bias, now) {
+    const scale = hand && face && handScale(hand);
+    if (!scale) return;
+    const { width, middle } = faceSides(face);
+    const offset = middle[2] + FOCAL_PX * (width / FACE_METRES / scale - 1) - bias * width;
+    // Single readings are noisy, but a hand gone for a while starts afresh
+    const ease = now - this.seenAt > HAND_FORGET_MS ? 1 : 0.25;
+    this.offset += (offset - this.offset) * ease;
+    this.seenAt = now;
+  }
 }
 
 // Ellipsoid for the skull, which the face mesh lacks, sized to stay just under the face

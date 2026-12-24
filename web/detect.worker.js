@@ -29,6 +29,9 @@ const TASKS = {
 const sideOf = (label) => (label === 'Right' ? 'leftHand' : 'rightHand');
 const otherSide = (key) => (key === 'leftHand' ? 'rightHand' : 'leftHand');
 
+// The 3D shape in metres travels with each point, to tell the hand's scale
+const withWorld = (points, world) => points?.map((p, i) => ({ ...p, world: world?.[i] ?? null })) ?? null;
+
 function splitHands(result) {
   const hands = { leftHand: null, rightHand: null };
   const points = result?.landmarks ?? [];
@@ -37,7 +40,7 @@ function splitHands(result) {
     let key = sideOf(labels[i]?.[0]?.categoryName);
     // Both hands can get the same label
     if (hands[key]) key = otherSide(key);
-    hands[key] = points[i];
+    hands[key] = withWorld(points[i], result.worldLandmarks?.[i]);
   }
   return hands;
 }
@@ -53,8 +56,8 @@ const EXTRACT = {
   holistic: (result) => ({
     face: result?.faceLandmarks?.[0] ?? null,
     pose: headOf(result?.poseLandmarks),
-    leftHand: result?.leftHandLandmarks?.[0] ?? null,
-    rightHand: result?.rightHandLandmarks?.[0] ?? null,
+    leftHand: withWorld(result?.leftHandLandmarks?.[0], result?.leftHandWorldLandmarks?.[0]),
+    rightHand: withWorld(result?.rightHandLandmarks?.[0], result?.rightHandWorldLandmarks?.[0]),
   }),
 };
 const extract = EXTRACT[kind] ?? splitHands;

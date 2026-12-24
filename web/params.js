@@ -27,7 +27,8 @@ export const DEFAULTS = {
   handSwitch: { glideMs: 450, arc: 0.25, snapSwitches: true },
   // Distances are in palm lengths, to work at any distance from the camera
   snap: { touch: 0.3, apart: 0.5, curl: 0.2, holdMs: 80, windowMs: 200, cooldownMs: 500 },
-  depth: { hide: true, softPx: 10, headSize: 1, showHead: false, hideHand: true, handSize: 1, showHand: false },
+  // handBias, in face widths, favours the front, as a hand behind the head is rarely seen
+  depth: { hide: true, hideHand: true, softPx: 10, headSize: 1, handSize: 1, handBias: 0.5, showShapes: false },
   view: { mirror: true, sync: false, holistic: false },
 };
 

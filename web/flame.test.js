@@ -15,6 +15,7 @@ import {
   turnFace,
   flameAfterSnap,
   gaussianKernel,
+  HandDepth,
   handShape,
   headShape,
   landmarkMedian,
@@ -516,4 +517,56 @@ test('hand depth: particles start all around the hand, in proportion to its size
   const bones = handShape(hand, 2);
   assert.equal(new Set(bones.flatMap(({ from, to }) => [from, to].map(String))).size, 2);
   assert.ok(Math.abs(Math.max(...bones.map((b) => b.radius)) - 0.17 * 120 * 2) < 1e-9);
+});
+
+test('hand against face: looking bigger means closer, whatever the tilt', () => {
+  const f = headAt(0).face;
+  // scale is in pixels per metre
+  const handOf = (scale, tilt = 0) =>
+    Array.from({ length: 21 }, (_, i) => {
+      const world = { x: (i % 5) * 0.02, y: Math.floor(i / 5) * 0.04 * Math.cos(tilt), z: Math.floor(i / 5) * 0.04 * Math.sin(tilt) };
+      return { x: (world.x * scale) / 800, y: (world.y * scale) / 600, z: 0, world };
+    });
+  const offsetOf = (hand, bias = 0) => {
+    const depth = new HandDepth();
+    depth.update(hand, f, bias, 0);
+    return depth.offset;
+  };
+  const same = 160 / 0.14;
+  assert.ok(Math.abs(offsetOf(handOf(same))) < 1e-6);
+  assert.ok(Math.abs(offsetOf(handOf(same, 1))) < 1e-6);
+  assert.ok(Math.abs(offsetOf(handOf(same * 2)) + 400) < 1e-6);
+  assert.ok(offsetOf(handOf(same * 0.8)) > 150);
+  assert.ok(Math.abs(offsetOf(handOf(same), 0.5) + 80) < 1e-6);
+
+  const depth = new HandDepth();
+  depth.update(handOf(same * 2), f, 0, 0);
+  depth.update(null, f, 0, 100);
+  assert.ok(Math.abs(depth.offset + 400) < 1e-6, 'kept while the hand is lost');
+  depth.update(handOf(same), f, 0, 200);
+  assert.ok(Math.abs(depth.offset + 300) < 1e-6, 'eases');
+  depth.update(handOf(same), f, 0, 5000);
+  assert.ok(Math.abs(depth.offset) < 1e-6, 'starts afresh');
+  depth.update(lms(Array.from({ length: 21 }, () => [0.5, 0.5])), f, 0, 5100);
+  assert.ok(Math.abs(depth.offset) < 1e-6, 'ignores a hand without its 3D shape');
+  assert.equal(handShape(handOf(same), 1, 50)[0].from[2], 50);
+});
+
+test('hand shape: no gap in the web between thumb and index finger', () => {
+  // In palm lengths
+  const joints = { 0: [0, 0], 1: [0.35, 0.2], 2: [0.65, 0.45], 5: [0.25, 0.95], 9: [0, 1] };
+  const hand = lms(Array.from({ length: 21 }, (_, i) => (joints[i] ?? [0, 1]).map((v, k) => 0.5 + (v * 100) / [800, 600][k])));
+  const at = (i) => [hand[i].x * 800, hand[i].y * 600];
+  const covered = (p) =>
+    handShape(hand).some(({ from, to, radius }) => {
+      const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+      const t = Math.max(0, Math.min(1, ((p[0] - from[0]) * dx + (p[1] - from[1]) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(p[0] - from[0] - t * dx, p[1] - from[1] - t * dy) <= radius;
+    });
+  for (let i = 0; i <= 10; i++) {
+    for (let j = 0; j <= 10 - i; j++) {
+      const p = [0, 1].map((k) => (i * at(1)[k] + j * at(2)[k] + (10 - i - j) * at(5)[k]) / 10);
+      assert.ok(covered(p), `gap at ${p}`);
+    }
+  }
 });
