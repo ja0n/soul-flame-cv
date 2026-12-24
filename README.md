@@ -40,6 +40,20 @@ degrees, so a third worker with a pose model carries the last known face from th
 Snap your fingers to pass the flame to the other hand. With "snap passes the flame" off, a snap lights the
 flame on that hand, or puts it out if that hand already has it.
 
+`soul-flame.js` holds the effect without the page around it, so you can use it in your own page. Copy it with
+`flame.js`, `params.js` and `detect.worker.js`, then give it a canvas and a video:
+
+```js
+import { createSoulFlame } from './soul-flame.js';
+
+const effect = createSoulFlame({ canvas, video });
+await video.play();
+effect.start('my video');
+```
+
+It also takes `params` (the settings in `params.js`, read live) and `onStatus(text, isError)`. Call
+`effect.reset()` before changing the video.
+
 The panel on the right tunes the effect while it runs: particle size, speed, variation, lifetime, count and
 opacity for eyes, mouth and hands, plus colours, the glide between hands and snap detection. Its View folder
 has the mirror image setting (on by default), the slower Holistic model, and "sync picture to tracking", which
