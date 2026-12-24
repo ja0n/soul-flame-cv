@@ -1,8 +1,6 @@
 # Soul Flame CV
 An image filter using OpenCV for image processing and pygame for drawing effects
 
-[Check an output sample](./sample_output.mp4)
-
 ## Setup
 
 ### Init a Python environment (optional)
@@ -29,6 +27,11 @@ MediaPipe models and wasm are loaded from the CDN at runtime). Serve the folder,
 http://localhost:8000, then click "Start webcam", "Load sample video" or pick a local video (videos loop):
 
     python3 -m http.server -d web 8000
+
+The sample video is cut from [American Sign Language demo - Travis
+Dougherty](https://commons.wikimedia.org/wiki/File:American_Sign_Language_demo_-_Travis_Dougherty.ogv) by
+Fuzheado, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/): trimmed, cropped and without sound.
+The cut is under the same licence.
 
 Face and hand detection each run in a Web Worker. The face model loses a face turned more than about 60
 degrees, so a third worker with a pose model carries the last known face from there.
